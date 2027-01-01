@@ -7,8 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KIT = Path(os.environ.get("PS5_KIT", "/opt/ps5-sdk")) / "kit/title"
 TITLES = {
-    "oot3d": ("PPSA99470", "Zelda: Ocarina of Time 3D Recompiled", "tools/triaevum_release/branding/masters/game_icon.png"),
-    "mm3d": ("PPSA99471", "Zelda: Majora's Mask 3D Recompiled", "titles/mm3d/branding/masters/game_icon.png"),
+    "oot3d": ("PPSA83151", "Zelda: Ocarina of Time 3D Recompiled", "tools/triaevum_release/branding/masters/game_icon.png"),
+    "mm3d": ("PPSA83150", "Zelda: Majora's Mask 3D Recompiled", "titles/mm3d/branding/masters/game_icon.png"),
 }
 name, eboot, out = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
 title_id, title, icon = TITLES[name]

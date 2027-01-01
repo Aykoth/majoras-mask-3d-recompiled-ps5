@@ -4,7 +4,7 @@ An unofficial PS5 port of Majora's Mask 3D, based on [TriAevum](https://github.c
 
 **No game files are included.** You need your own European copy of the game (CTR-P-AJRP), dumped and decrypted by you.
 
-> Version 0.9.0. It has been played on one PS5 through the first days of the game, not to the end. Keep a copy of your saves.
+> Version 0.9.1. It has been played on one PS5 through the first days of the game, not to the end. Keep a copy of your saves.
 
 ## What it does
 - The recompiled game runs natively on the PS5, in 1080p, on one screen.
@@ -20,8 +20,8 @@ An unofficial PS5 port of Majora's Mask 3D, based on [TriAevum](https://github.c
 - About 1.5 GB free on the PS5 for the game files, plus about 350 MB for the app.
 
 ## Install
-1. Download `Majoras-Mask-3D-Recompiled-PS5-v0.9.0.zip`, extract it and copy the `PPSA99471` folder to `/data/homebrew` on the PS5.
-2. On your PC, run `Majoras-Mask-3D-Recompiled-PS5-Setup-v0.9.0.exe`. Windows may say the publisher is unknown, because the program is not signed. Compare its SHA-256 with `SHA256SUMS.txt`.
+1. Download `Majoras-Mask-3D-Recompiled-PS5-v0.9.1.zip`, extract it and copy the `PPSA83150` folder to `/data/homebrew` on the PS5.
+2. On your PC, run `Majoras-Mask-3D-Recompiled-PS5-Setup-v0.9.1.exe`. Windows may say the publisher is unknown, because the program is not signed. Compare its SHA-256 with `SHA256SUMS.txt`.
 3. In the Setup window, download the official TriAevum package, extract it and run TriAevumForge. Choose your dump and wait until it says the game is ready.
 4. Back in Setup, choose that folder, enter your PS5's address and press **Send to the PS5**. Keep the game closed meanwhile.
 5. Start the game.
