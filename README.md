@@ -53,6 +53,9 @@ Something looked wrong? Within a minute, press R3 and choose **Game > Report a p
 
 Copy the newest file from the PS5 and attach it in [Issues](https://github.com/Aykoth/majoras-mask-3d-recompiled-ps5/issues/new/choose), with a few words about what you saw. A photo or short video helps too. The file holds the game's log and settings, the buttons pressed, your items and where Link was. It has no name, account or network address.
 
+## Documentation
+Fixes, build steps, build history and how the port works: [docs](docs/README.md).
+
 ## Known limits
 - Only the European version works.
 - TriAevum's tall grass is switched off, because it makes the game slow on the PS5.
