@@ -198,9 +198,15 @@ void NativeHdFontRuntime::Resolve(const Oot3dPicaPhysicalMemoryView& memory,
         if (!valid.empty() && static_cast<std::uint64_t>(surface.Width) * surface.Height * density * density / 2 <= kMaxFontBytes) {
             const auto hdWidth = surface.Width * density, hdHeight = surface.Height * density;
             auto encoded = std::make_shared<std::vector<std::uint8_t>>(hdWidth * hdHeight / 2, 0);
-            for (std::uint32_t y = 0; y < hdHeight; ++y)
-                for (std::uint32_t x = 0; x < hdWidth; ++x)
-                    WriteA4(*encoded, Pixel(x, y, hdWidth), ReadA4(native, Pixel(x / density, y / density, surface.Width)));
+            // Mostly blank: only the texels the title drew are enlarged.
+            for (std::uint32_t y = 0; y < surface.Height; ++y)
+                for (std::uint32_t x = 0; x < surface.Width; ++x) {
+                    const auto value = ReadA4(native, Pixel(x, y, surface.Width));
+                    if (!value) continue;
+                    for (std::uint32_t dy = 0; dy < density; ++dy)
+                        for (std::uint32_t dx = 0; dx < density; ++dx)
+                            WriteA4(*encoded, Pixel(x * density + dx, y * density + dy, hdWidth), value);
+                }
             for (const auto* p : valid) {
                 const auto& font = mFonts[p->FontIndex];
                 const auto glyph = font.Coverage.Glyph(p->Offset);

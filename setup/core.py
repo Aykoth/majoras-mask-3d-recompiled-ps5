@@ -1,27 +1,23 @@
-"""Majora's Mask 3D Recompiled PS5 Setup: sends the player's own prepared TriAevum installation to a PS5 over FTP.
+"""The PS5 Setup of the recompiled 3DS Zeldas: sends the player's own prepared TriAevum installation to a PS5 over FTP.
 
 The installation is only read. Nothing here contains game data: the player makes it from their own
 dump with the official TriAevum. Saves and settings already on the PS5 are never replaced.
 """
 import ftplib, hashlib, io, json, os, re, sys, time, urllib.request
 from pathlib import Path
+from game import GAME, RELEASE_PAGE
 
 DRIVES = ("/data", "/mnt/ext1", "/mnt/ext0", "/mnt/usb0")
-TITLE = "Moonfall Curse"
-RECIPE = "mm3d-eur-local-6eec27b1"
-CODE_SHA256 = "6eec27b1827eab2c87744ac38066d569ffe6fe75790b1eb3300bd91f5099038d"
-LAUNCH = "Moonfall_Curse.launch.json"
-FOLDER = "triaevum/mm3d"
+TITLE, LAUNCH, FOLDER, CODE_SHA256 = GAME["TITLE"], GAME["LAUNCH"], GAME["FOLDER"], GAME["CODE_SHA256"]
+RECIPES = GAME["RECIPES"]
 RUNTIME = "${runtime_dir}/"
 # Whole folders of the installation the console reads; saves, logs, textures and settings are not among them.
-FOLDERS = ("resources", "data/titles", "data/sources", "data/prepared", "data/shader-seeds",
-           "data/cache/water", "data/cache/scene-lights")
-KEEP_ON_CONSOLE = ("data/config/game_language.json",)      # sent only when the PS5 has none
+FOLDERS, OPTIONAL_FOLDERS = GAME["FOLDERS"], GAME["OPTIONAL_FOLDERS"]
+KEEP_ON_CONSOLE = GAME["KEEP"]              # sent only when the PS5 has none
 PC_ONLY = (".dll", ".exe", ".so", ".dylib")
 # The console draws in 1080p and has the translated game inside its own program.
 DROP = ("--title-plugin", "--config")
 REPLACE = {"--width": "1920", "--height": "1080"}
-RELEASE_PAGE = "https://github.com/coccofresco/TriAevum/releases/tag/moonfall-curse-v0.5.0-alpha.1"
 
 
 class Problem(Exception):
@@ -70,17 +66,18 @@ def plan(folder):
     root = find_root(folder)
     launch = json.loads((root / "data" / LAUNCH).read_text("utf-8-sig"))
     active = json.loads((root / "data/active-title.json").read_text("utf-8-sig"))
-    if active.get("recipe") != RECIPE:
-        raise Problem("This installation was made from another game version. The PS5 version needs the European "
-                      "Majora's Mask 3D (CTR-P-AJRP).")
+    if active.get("recipe") not in RECIPES:
+        raise Problem("This installation was made from another game version. The PS5 version needs the "
+                      + GAME["WANTED"] + ".")
     codes = list((root / "data/sources").glob("*/code.bin"))
     if not any(sha256(c) == CODE_SHA256 for c in codes):
-        raise Problem("The game code in this installation is not the supported European version, or is damaged.")
+        raise Problem("The game code in this installation is not the supported version, or is damaged.")
     profile = console_profile(launch)
     files = []
-    for name in FOLDERS:
+    for name in FOLDERS + OPTIONAL_FOLDERS:
         base = root / name
         if not base.is_dir():
+            if name in OPTIONAL_FOLDERS: continue
             raise Problem(f"The folder {name} is missing. Prepare the game again with TriAevumForge.")
         for path in sorted(base.rglob("*")):
             if path.is_symlink():
@@ -177,6 +174,12 @@ class Console:
         self.run(rename)
 
 
+def first_settings(path, name):
+    """The TopScreen settings of a first installation: the PC's, with the right stick moving the camera."""
+    settings = json.loads(path.read_text("utf-8-sig")); settings["free_camera_enabled"] = True
+    return (json.dumps(settings, indent=2) + "\n").encode()
+
+
 def send(folder, host, port=2121, drive="/data", say=print, progress=lambda done, total: None, stop=lambda: False):
     if drive not in DRIVES:
         raise Problem("Unknown drive: " + drive)
@@ -203,13 +206,13 @@ def send(folder, host, port=2121, drive="/data", say=print, progress=lambda done
             def tell(n):
                 nonlocal begun
                 begun += n; progress(min(begun, total), total)
-            ps5.put(path, target, tell)
+            ps5.put(first_settings(path, name) if name.endswith("topscreen_ui.json") else path, target, tell)
         done += size; progress(done, total)
     # Last, so the game never starts with half of its files.
     if ps5.digest(f"{base}/launch_profile.json") != hashlib.sha256(profile).hexdigest():
         ps5.put(profile, f"{base}/launch_profile.json")
     ps5.close()
-    say(f"Finished and checked. {same} files were already on the PS5. You can start Zelda: Majora's Mask 3D Recompiled.")
+    say(f"Finished and checked. {same} files were already on the PS5. You can start Zelda: {GAME['NAME']}.")
 
 
 if __name__ == "__main__":

@@ -716,6 +716,7 @@ void GfxRenderingAPIVulkan::Shutdown() {
         WaitForAllPresents();
         StopPresentWorker();
         vkDeviceWaitIdle(mDevice);
+        ReleaseFinishedTextureUploads(true);
         // Preparation still running finishes first: what it creates belongs
         // in the persisted pipeline caches.
         JoinStartupPreparation();

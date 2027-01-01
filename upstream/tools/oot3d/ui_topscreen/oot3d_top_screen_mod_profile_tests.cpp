@@ -2138,6 +2138,36 @@ int main() {
               nativeItemCopies[0].descriptor_address == kItemRenderer,
           "TopScreen native item-copy table is not reproduced exactly");
 
+  // Every icon moves with its own button: offsets run X, Y, ZR, ZL.
+  constexpr std::array<std::pair<float, float>, 4> kIconLanes{
+      {{0.0F, 3.0F}, {80.0F, 1.0F}, {130.0F, 2.0F}, {200.0F, 4.0F}}};
+  for (const auto &[down, offset] : kIconLanes) {
+    const auto iconY = [&](const std::array<float, 4> &offsets) {
+      const std::array<float, 2> moved{0.0F, down};
+      std::vector<oot3d::ui::UiPrimitive> copies;
+      Require(touchStateMemory.WriteBytes(
+                  kItemTranslations,
+                  std::span<const std::uint8_t>(
+                      reinterpret_cast<const std::uint8_t *>(moved.data()),
+                      sizeof(moved))) &&
+                  AppendTopScreenNativeItemIconCopies(
+                      touchStateMemory, offsets, 1.0F, itemIconsTexture, copies,
+                      &error) &&
+                  !copies.empty(),
+              "could not copy a moved item icon");
+      return copies[0].destination.y;
+    };
+    Require(std::abs(iconY({1.0F, 2.0F, 3.0F, 4.0F}) - iconY({}) - offset) <
+                0.001F,
+            "an item icon follows another button's press offset");
+  }
+  Require(touchStateMemory.WriteBytes(
+              kItemTranslations,
+              std::span<const std::uint8_t>(
+                  reinterpret_cast<const std::uint8_t *>(itemTranslation.data()),
+                  sizeof(itemTranslation))),
+          "could not restore the item fixture");
+
   const std::array<float, 2> dpadItemTranslation{-264.0F, 184.0F};
   Require(
       touchStateMemory.WriteBytes(

@@ -1542,6 +1542,9 @@ void NativeA32WindowSession::Setup() {
   menuHost.OpenAdvancedSettings = [this] {
     if (auto f1 = gui->GetGuiWindow("OOT3D Graphics"); f1 != nullptr) f1->Show();
   };
+#if defined(__PROSPERO__)
+  menuHost.ReportProblem = [this] { return WriteProblemReport(); };
+#endif
   menuHost.QuitGame = [this] { menuQuitRequested = true; };
   if (!hostArgs.Scripted() && launch.LoadStatePath.empty()) {
     titlePointPath = savestateLibrary->DefaultDirectory().parent_path() / "title-point.bin";

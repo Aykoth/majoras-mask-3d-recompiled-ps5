@@ -880,6 +880,11 @@ bool NativeA32WindowSession::RunFrame() {
         }
       }
     }
+    // Page margins, tab hints and labels stay with the page they belong to.
+    if (topScreenPresentation && !titleSession &&
+        subsystem == oot3d::ui::UiSubsystem::GameplayHud &&
+        menuPageHold.OverlayWaits(ReadMenuPage()))
+      primitives = lastTopScreenPrimitivesBySubsystem[subsystemIndex];
     if (topScreenPresentation) {
       lastTopScreenPrimitivesBySubsystem[subsystemIndex] = primitives;
     }
@@ -1225,6 +1230,9 @@ bool NativeA32WindowSession::RunFrame() {
   ServiceSavestateRequests();
   ServiceTitlePoint();
   ServiceCheats();
+#if defined(__PROSPERO__)
+  ServiceRecorder();
+#endif
   {
     if (Oot3dNativeGame::ShouldCaptureNativeA32AutomatedState(
             launch.SaveStateFrameAvailable,
@@ -2021,6 +2029,12 @@ void NativeA32WindowSession::RunGuestRefresh() {
                lastSubmittedDrawId) {
       submitDisplayTransfer(displayTransfers[displayTransferIndex++]);
     }
+    // The Save page slides its buttons in from, and out past, the sides of the
+    // screen: on a wider picture they go on to the picture's edge.
+    const bool savePageOpen =
+        !titleSession &&
+        launch.UiProfile == Oot3dNativeGame::Oot3dUiProfile::TopScreen &&
+        (ReadMenuPage() & 8U) != 0U;
     for (auto &draw : draws) {
       while (memoryFillIndex < memoryFills.size() &&
              memoryFills[memoryFillIndex].BeforeDrawSubmissionId <=
@@ -2054,6 +2068,10 @@ void NativeA32WindowSession::RunGuestRefresh() {
         // A title that lays its interface out itself keeps its frame.
         if (const auto extension = titleSession->UiFrameExtensionY(plan.State.Viewport))
           plan.UiFrameExtensionY = *extension;
+      } else if (savePageOpen &&
+                 plan.CompositionDomain == Oot3dNativeGame::Oot3dPicaCompositionDomain::Ui) {
+        plan.UiFrameExtensionY =
+            Oot3dNativeGame::TopScreenWidePageFrameExtensionY(plan.State.Viewport);
       }
       if (picaRawDrawRecorder.Enabled() &&
           !picaRawDrawRecorder.Seen(plan.CanonicalIdentity.PipelineId)) {
@@ -2383,6 +2401,16 @@ void NativeA32WindowSession::RecordNativeButtonLabels() {
 }
 
 // Presents the host frame: selects the top-screen transfer and replays the visual frame or its samples.
+uint32_t NativeA32WindowSession::ReadMenuPage() {
+  uint32_t page = 0U;
+  Oot3dNativeGame::TopScreenPauseDrawInputs pause;
+  if (Oot3dNativeGame::ReadTopScreenPauseDrawInputs(processStorage->Memory(), &pause)) {
+    for (uint32_t child = 0U; child < 4U; ++child)
+      page |= pause.ChildStates[child] != 0U ? 1U << child : 0U;
+  }
+  return page;
+}
+
 void NativeA32WindowSession::PresentVisualFrame(
     const double &presentationElapsedSeconds,
     const float &visualInterpolationAlpha) {
@@ -2436,12 +2464,16 @@ void NativeA32WindowSession::PresentVisualFrame(
         const auto topSelection = selected->second;
         std::shared_ptr<Oot3dNativeGame::Oot3dPicaVisualFrame>
             completedFrame;
+        // A menu page still changing: executed, not shown.
+        std::shared_ptr<std::vector<Oot3dNativeGame::Oot3dPicaVisualFrame>>
+            heldFrames;
         // Guest frames completed before the selected one while the host
         // fell behind: canonical work and interpolation history only.
         std::shared_ptr<std::vector<Oot3dNativeGame::Oot3dPicaVisualFrame>>
             supersededFrames;
         std::vector<Fast::Extension::GrassInteractor> frameActors;
         bool suppressTopScreenBackdrop = false;
+        bool restartAfterHold = false;
         if (topSelection.CompletionId !=
             lastSelectedTopTransferCompletionId) {
           lastSelectedTopTransferCompletionId =
@@ -2478,6 +2510,66 @@ void NativeA32WindowSession::PresentVisualFrame(
                   std::vector<Oot3dNativeGame::Oot3dPicaVisualFrame>>(
                   std::move(finishedFrames));
           }
+          if (finished.has_value() && !titleSession &&
+              launch.UiProfile == Oot3dNativeGame::Oot3dUiProfile::TopScreen) {
+            const uint32_t page = ReadMenuPage();
+            bool hold = menuPageHold.Hold(page);
+            // The game-mode choice closes: one fade for the whole picture.
+            Oot3dNativeGame::NativeOmoteUraSelectorState choice;
+            uint32_t gameMode = 0U;
+            if (Oot3dNativeGame::ReadNativeOmoteUraSelectorState(process.Memory(), &choice) &&
+                process.Memory().Read32(kNativeGameMode, &gameMode)) {
+              const bool wasClosing = modeChoiceClose.Widen();
+              const uint32_t phase =
+                  choice.LaneEnabled && choice.Owner != 0U && choice.Variant == 1U ? choice.Phase : 0U;
+              if (modeChoiceClose.Hold(
+                      phase, Oot3dNativeGame::TopScreenReframedFileSelect::Active(process.Memory())))
+                hold = true;
+              // No in-between picture from before the hold: it would show the
+              // title without the lower fade, brighter for one refresh.
+              restartAfterHold = wasClosing && !modeChoiceClose.Widen();
+              if (wasClosing != modeChoiceClose.Widen())
+                std::fprintf(stderr, "TRIAEVUM_MODE_CHOICE frame=%llu closing=%d phase=%u mode=%u held=%u\n",
+                             static_cast<unsigned long long>(frameCount), wasClosing ? 0 : 1, phase,
+                             gameMode, modeChoiceClose.Held());
+            }
+            if (modeChoiceClose.Widen()) {
+              for (auto &draw : finished->Draws) {
+                // The lower screen's fade: the only untextured quad on its
+                // relocated canvas while the panels leave.
+                if (!draw.Textures.empty() || draw.VertexCount != 4U ||
+                    !draw.State.OutputMerger.Blend.Enabled)
+                  continue;
+                for (size_t width = 0U; width < 2U; ++width) {
+                  const auto &placed = frontendMenuCanvases[width];
+                  auto &viewport = draw.State.Viewport;
+                  if (viewport.CornerX != placed.CornerX || viewport.CornerY != placed.CornerY ||
+                      viewport.HalfWidth != placed.HalfWidth || viewport.HalfHeight != placed.HalfHeight)
+                    continue;
+                  const auto &whole = frontendMenuCanvases[width + 2U];
+                  viewport.CornerX = whole.CornerX;
+                  viewport.CornerY = whole.CornerY;
+                  viewport.HalfWidth = whole.HalfWidth;
+                  viewport.HalfHeight = whole.HalfHeight;
+                  break;
+                }
+              }
+            }
+            if (page != menuPageTraced) {
+              std::fprintf(stderr, "TRIAEVUM_MENU_PAGE frame=%llu pages=%X->%X held=%u\n",
+                           static_cast<unsigned long long>(frameCount), menuPageTraced, page,
+                           menuPageHold.Held());
+              menuPageTraced = page;
+            }
+            if (hold) {
+              heldFrames = supersededFrames != nullptr
+                  ? std::move(supersededFrames)
+                  : std::make_shared<std::vector<Oot3dNativeGame::Oot3dPicaVisualFrame>>();
+              supersededFrames.reset();
+              heldFrames->push_back(std::move(*finished));
+              finished.reset();
+            }
+          }
           if (finished.has_value()) {
             // The native letters of the frame now presented (button labels).
             presentedNativeLabels.reset();
@@ -2510,8 +2602,8 @@ void NativeA32WindowSession::PresentVisualFrame(
                     std::move(*finished));
           }
         }
-        renderStream.Submit([&, topSelection, completedFrame, supersededFrames,
-                             frameActors, suppressTopScreenBackdrop,
+        renderStream.Submit([&, topSelection, completedFrame, supersededFrames, heldFrames,
+                             frameActors, suppressTopScreenBackdrop, restartAfterHold,
                              presentationElapsedSeconds,
                              visualInterpolationAlpha, frameCount = frameCount,
                              guestReferences =
@@ -2520,7 +2612,28 @@ void NativeA32WindowSession::PresentVisualFrame(
         guestCopyReferences = guestReferences;
         bool presentedVisualSample = false;
         bool selectedNewVisualFrame = false;
+        if (heldFrames != nullptr) {
+          for (auto &held : *heldFrames) {
+            auto &sample = visualFrameSampleScratch;
+            (void)Oot3dNativeGame::ViewOot3dPicaVisualFrame(held, sample, true);
+            ExecuteVisualSample(
+                sample,
+                Oot3dNativeGame::Oot3dPicaPresentationExecutionKind::NativeFrame,
+                false,
+                Fast::Extension::BuildNativeFrameTemporalSample(
+                    frameCompositionPolicy,
+                    Fast::Extension::NativeFrameTemporalSampleKind::Authoritative,
+                    held.Sequence, held.Sequence, visualContinuityEpoch, 1.0F,
+                    static_cast<float>(presentationElapsedSeconds)),
+                kNativeDependencyRenderTargetNamespace);
+          }
+        }
         {
+          if (restartAfterHold && completedFrame != nullptr) {
+            preparedVisualTransition.Reset();
+            previousVisualFrame.reset();
+            latestVisualFrame.reset();
+          }
           if (completedFrame != nullptr && supersededFrames != nullptr) {
             for (auto &superseded : *supersededFrames) {
               auto &sample = visualFrameSampleScratch;

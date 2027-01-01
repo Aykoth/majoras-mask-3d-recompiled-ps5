@@ -90,6 +90,9 @@ struct InGameMenuHost {
   std::function<bool(std::string *)> RememberHelpCardShown;
   // Opens F1 (which closes this menu).
   std::function<void()> OpenAdvancedSettings;
+  // Writes a problem report (the last minute of play and the log); its file
+  // name, or empty when it could not be written. Null: no such row.
+  std::function<std::string()> ReportProblem;
   // Ends the session normally: pending host settings are written through
   // their owners and the window closes (the launch marker is cleared).
   std::function<void()> QuitGame;

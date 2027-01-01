@@ -58,14 +58,14 @@ int main() {
               geometry.Quads[0].Alpha <= 1.0F &&
               Near(geometry.Quads[0].Alpha, geometry.Quads[1].Alpha) &&
               Near(geometry.Quads[0].X, 136.7F) &&
-              Near(geometry.Quads[0].Y, 90.0F) &&
+              Near(geometry.Quads[0].Y, 51.8F) &&
               Near(geometry.Quads[0].Width, 32.0F) &&
               Near(geometry.Quads[0].Height, 8.0F) &&
               Near(geometry.Quads[1].X, 171.7F) &&
-              Near(geometry.Quads[1].Y, 88.2F) &&
+              Near(geometry.Quads[1].Y, 50.0F) &&
               Near(geometry.Quads[1].Width, 11.6F) &&
               Near(geometry.Quads[1].Height, 11.6F),
-          "the recovered Items hint geometry differs from 3.0 0x005E0E6C");
+          "the Items hint is not inside the top of the selected square");
 
   oot3d::ui::UiTextureIdentity hintAtlas;
   hintAtlas.semantic_name = kTopScreen30UiAtlasSemantic;

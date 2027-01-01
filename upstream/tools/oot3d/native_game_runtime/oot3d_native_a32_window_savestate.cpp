@@ -1,6 +1,9 @@
 // Native A32 window session: savestate save, load and the restore of renderer and title state.
 #include "oot3d_native_a32_window_session.h"
 #include "triaevum_cheats.h"
+#if defined(__PROSPERO__)
+#include "triaevum_flight_recorder.h"
+#endif
 #include "fast/renderer3ds/pica_framebuffer_encode.h"
 #include "fast/renderer3ds/pica_guest_extent_snapshot.h"
 
@@ -559,6 +562,8 @@ bool NativeA32WindowSession::LoadState(const std::filesystem::path &path,
   drainedDraws.clear();
   lastSubmittedDrawId = 0;
   lastSelectedTopTransferCompletionId = 0;
+  menuPageHold.Reset();
+  modeChoiceClose.Reset();
   ++visualContinuityEpoch;
   RestoreSavestatePicaVisualReplayState(runtime);
   pcmContinuityDiagnostics = {};
@@ -689,6 +694,46 @@ void NativeA32WindowSession::ServiceCheats() {
   Oot3dNativeGame::Cheats::Apply(memory, mm3d ? Oot3dNativeGame::Cheats::kMm3d : Oot3dNativeGame::Cheats::kOot3d,
                                  player, nativeControlPollingState.MoonJumpHeld);
 }
+
+#if defined(__PROSPERO__)
+namespace {
+struct RecorderPlace {
+  const TriaevumRecorder::Layout *Layout;
+  uint32_t Play = 0, Player = 0;
+};
+RecorderPlace FindRecorderPlace(Oot3dNativeGame::NativeA32Memory &memory, bool mm3d) {
+  const TriaevumRecorder::Reader<Oot3dNativeGame::NativeA32Memory> read{memory};
+  RecorderPlace place{mm3d ? &TriaevumRecorder::kMm3d : &TriaevumRecorder::kOot3d};
+  if (!mm3d) {
+    place.Play = read.Word(0x005043E0U);
+    if (!TriaevumRecorder::Pointer(place.Play) || read.Byte(place.Play + 0x100U) != 3U) place.Play = 0U;
+  } else {
+    const uint32_t view = read.Word(0x00656B5CU);
+    place.Play = TriaevumRecorder::Pointer(view) ? view - 0x1F8U : 0U;
+    if (place.Play != 0U && read.Word(place.Play + 0x4A8U) != place.Play) place.Play = 0U;
+  }
+  if (place.Play != 0U) place.Player = read.Word(place.Play + (mm3d ? 0x20DCU : 0x20ACU));
+  return place;
+}
+} // namespace
+
+void NativeA32WindowSession::ServiceRecorder() {
+  auto &memory = processStorage->Memory();
+  const auto place = FindRecorderPlace(memory, titleSession != nullptr);
+  TriaevumRecorder::Observe(memory, *place.Layout, static_cast<uint32_t>(frameCount), place.Play, place.Player,
+                            nativeControlPollingState.TracedPadButtons, inGameMenuStorage && inGameMenuStorage->HoldsGame());
+}
+
+std::string NativeA32WindowSession::WriteProblemReport() {
+  auto &memory = processStorage->Memory();
+  const auto place = FindRecorderPlace(memory, titleSession != nullptr);
+  const auto &on = Oot3dNativeGame::Cheats::Active();
+  const unsigned cheats = (on.Rupees ? 1U : 0U) | (on.Health ? 2U : 0U) | (on.Magic ? 4U : 0U) | (on.Items ? 8U : 0U) |
+                          (on.MoonJump ? 16U : 0U) | (on.Speed ? 32U : 0U);
+  return TriaevumRecorder::WriteReport(memory, *place.Layout, static_cast<uint32_t>(frameCount), place.Play,
+                                       place.Player, cheats);
+}
+#endif
 
 void NativeA32WindowSession::ServiceTitlePoint() {
   auto &hostServices = *hostServicesStorage;

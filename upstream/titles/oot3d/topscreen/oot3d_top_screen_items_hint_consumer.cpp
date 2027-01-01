@@ -169,6 +169,23 @@ bool ReadTopScreenItemsHintCursorBounds(const NativeA32Memory &memory,
   return true;
 }
 
+bool TopScreenItemsCursorOnEmptySquare(const NativeA32Memory &memory) {
+  // 0x002EC450 / 0x00433EB4: cell = row * 6 + column; the save's child or adult
+  // grid names the inventory slot, whose item is 0xFF while there is none.
+  constexpr std::uint32_t kSave = 0x00587958U;
+  std::uint32_t column = 0U, row = 0U, child = 0U;
+  std::uint8_t slot = 0U, item = 0U;
+  if (!memory.ReadFast(kPauseItemsState + 0x78U, &column) ||
+      !memory.ReadFast(kPauseItemsState + 0x7CU, &row) ||
+      !memory.ReadFast(kSave + 4U, &child) || column >= 6U || row >= 4U)
+    return false;
+  const auto cell = row * 6U + column;
+  if (!memory.ReadFast(kSave + (child != 0U ? 0x138AU : 0x13A2U) + cell, &slot))
+    return false;
+  if (slot == 0xFFU) return true;
+  return memory.ReadFast(kSave + 0x8CU + slot, &item) && item == 0xFFU;
+}
+
 bool ReadTopScreenGearCursorBounds(const NativeA32Memory &memory,
                                    TopScreenItemsHintCursorBounds *bounds,
                                    std::string *error) {

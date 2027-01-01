@@ -554,6 +554,63 @@ bool HaveMatchingPipelineLayout(const Oot3dPicaVulkanDrawPlan& previous,
     return true;
 }
 
+// Same model data: the buffers' own addresses, or relocated with equal bytes.
+bool HaveSameVisualGeometrySource(const Oot3dPicaVulkanDrawPlan& previous,
+                                  const Oot3dPicaVulkanDrawPlan& current) {
+    const auto& left = previous.State.VertexInput;
+    const auto& right = current.State.VertexInput;
+    bool sameAddresses = left.PhysicalBaseAddress == right.PhysicalBaseAddress &&
+                         left.IndexPhysicalAddress == right.IndexPhysicalAddress &&
+                         left.VertexOffset == right.VertexOffset;
+    for (size_t index = 0; sameAddresses && index < left.Loaders.size(); ++index) {
+        sameAddresses = left.Loaders[index].PhysicalAddress == right.Loaders[index].PhysicalAddress &&
+                        left.Loaders[index].DataOffset == right.Loaders[index].DataOffset;
+    }
+    if (sameAddresses) {
+        return true;
+    }
+    if (previous.VertexBindings.size() != current.VertexBindings.size() || !EqualIndexBytes(previous, current)) {
+        return false;
+    }
+    for (size_t index = 0; index < previous.VertexBindings.size(); ++index) {
+        if (!EqualBindingBytes(previous.VertexBindings[index], current.VertexBindings[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool HaveSameVisualTextures(const Oot3dPicaVulkanDrawPlan& previous,
+                            const Oot3dPicaVulkanDrawPlan& current) {
+    if (previous.Textures.size() != current.Textures.size()) {
+        return false;
+    }
+    for (size_t index = 0; index < previous.Textures.size(); ++index) {
+        const auto& left = previous.Textures[index];
+        const auto& right = current.Textures[index];
+        if (left.State.PhysicalAddress == right.State.PhysicalAddress ||
+            (left.SharedNativeBytes != nullptr && left.SharedNativeBytes == right.SharedNativeBytes)) {
+            continue;
+        }
+        if (left.NativeContentHashAvailable && right.NativeContentHashAvailable
+                ? left.NativeContentHash != right.NativeContentHash
+                : !EqualBytes(left.ResolvedNativeBytes(), right.ResolvedNativeBytes())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Pairing by shape and order alone must not join two different objects: an
+// effect that appears (bubbles) as another ends (a splash) has its own vertex
+// scale, so blending their matrices draws it at a wrong, often huge, size for
+// one sample. A model AND a picture that both changed are another object; it
+// is then presented as the guest drew it.
+bool MayBeSameVisualObject(const Oot3dPicaVulkanDrawPlan& previous,
+                           const Oot3dPicaVulkanDrawPlan& current) {
+    return HaveSameVisualGeometrySource(previous, current) || HaveSameVisualTextures(previous, current);
+}
+
 enum class VisualDrawMatchKind : uint8_t {
     StrictUnique,
     StrictOrdinal,
@@ -750,7 +807,8 @@ void MatchEqualCardinalityGroups(
         for (size_t ordinal = 0; ordinal < currentIndices.size(); ++ordinal) {
             const size_t previousIndex = previousIndices[ordinal].second;
             const size_t currentIndex = currentIndices[ordinal].second;
-            if (!HaveMatchingStructuralLayout(previousDraws[previousIndex], currentDraws[currentIndex])) {
+            if (!HaveMatchingStructuralLayout(previousDraws[previousIndex], currentDraws[currentIndex]) ||
+                !MayBeSameVisualObject(previousDraws[previousIndex], currentDraws[currentIndex])) {
                 continue;
             }
             previousByCurrent[currentIndex] = VisualDrawMatch{previousIndex, kind};
@@ -820,7 +878,7 @@ void MatchMonotonicGroups(
                 }
                 const size_t currentIndex = currentIndices[currentCount - 1U].second;
                 const auto& currentDraw = currentDraws[currentIndex];
-                if (compatible(previousDraw, currentDraw)) {
+                if (compatible(previousDraw, currentDraw) && MayBeSameVisualObject(previousDraw, currentDraw)) {
                     VisualAlignmentCell match = above[currentCount - 1U];
                     ++match.Matches;
                     // Spelled as before: -ffast-math must contract it alike.

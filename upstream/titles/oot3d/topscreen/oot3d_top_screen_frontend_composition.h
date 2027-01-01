@@ -28,16 +28,26 @@ inline TopScreenPauseTargetPlan ResolveTopScreenFrontendTargetCommand(
     return plan;
 }
 
+// The black lower screen between a chosen file and its first scene covers the
+// whole upper target. One texel beyond it on each side, so that its viewport
+// is not the upper scene's own (see FinishFrames and TopScreenFrontendCanvas).
+inline void CoverTopScreenWithFrontendTarget(TopScreenPauseTargetPlan& plan) noexcept {
+    if (!plan.Handled || plan.StoredCommand != 0x401U) return;
+    plan.ViewportY = static_cast<uint32_t>(-1);
+    plan.ViewportHeight = 402U;
+}
+
 // The relocated lower menu's canvases on the upper target, in both renderer
-// width modes. The guest draws that menu after its upper snapshot, so these
+// width modes, placed and covering. The guest draws that menu after its upper snapshot, so these
 // draws continue the snapshot's visual frame (see FinishFrames).
-inline std::array<Oot3dPicaViewportState, 2> TopScreenFrontendMenuCanvases() noexcept {
-    std::array<Oot3dPicaViewportState, 2> canvases{};
+inline std::array<Oot3dPicaViewportState, 4> TopScreenFrontendMenuCanvases() noexcept {
+    std::array<Oot3dPicaViewportState, 4> canvases{};
     for (size_t index = 0; index < canvases.size(); ++index) {
-        const auto plan =
-            ResolveTopScreenFrontendTargetCommand({true, 0x401U, index != 0U}, true);
+        auto plan =
+            ResolveTopScreenFrontendTargetCommand({true, 0x401U, (index & 1U) != 0U}, true);
+        if (index >= 2U) CoverTopScreenWithFrontendTarget(plan);
         canvases[index].CornerX = static_cast<int16_t>(plan.ViewportX);
-        canvases[index].CornerY = static_cast<int16_t>(plan.ViewportY);
+        canvases[index].CornerY = static_cast<int16_t>(static_cast<int32_t>(plan.ViewportY));
         canvases[index].HalfWidth = static_cast<float>(plan.ViewportWidth) * 0.5F;
         canvases[index].HalfHeight = static_cast<float>(plan.ViewportHeight) * 0.5F;
     }

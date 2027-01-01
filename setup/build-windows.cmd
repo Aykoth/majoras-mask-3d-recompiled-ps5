@@ -1,7 +1,8 @@
 @echo off
-rem usage: build-windows.cmd PYTHON.exe   (with PyInstaller and PyQt6)  Tests, builds dist\ and checks the program. All files stay here.
+rem usage: build-windows.cmd PYTHON.exe [majora or ocarina]   (with PyInstaller and PyQt6)  Tests, builds dist\ and checks the program. All files stay here.
 cd /d "%~dp0"
 mkdir tmp 2>nul
+if not "%~2"=="" set PS5_SETUP_GAME=%~2
 set TEMP=%~dp0tmp
 set TMP=%~dp0tmp
 set PYINSTALLER_CONFIG_DIR=%~dp0tmp\pyi

@@ -570,6 +570,36 @@ void GfxRenderingAPIVulkan::EndImmediateCommands(VkCommandBuffer commandBuffer) 
     vkFreeCommandBuffers(mDevice, mCommandPool, 1, &commandBuffer);
 }
 
+void GfxRenderingAPIVulkan::SubmitTextureUpload(VkCommandBuffer commandBuffer,
+                                                BufferAllocation staging) {
+    mBreadcrumbs.Record(commandBuffer, "texture_upload_end");
+    CheckVk(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer(texture upload)");
+    PendingTextureUpload upload;
+    upload.Commands = commandBuffer;
+    upload.Staging = staging;
+    VkFenceCreateInfo fenceInfo{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    CheckVk(vkCreateFence(mDevice, &fenceInfo, nullptr, &upload.Fence),
+            "vkCreateFence(texture upload)");
+    VkSubmitInfo submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &upload.Commands;
+    CheckVk(vkQueueSubmit(mGraphicsQueue, 1, &submitInfo, upload.Fence),
+            "vkQueueSubmit(texture upload)");
+    mPendingTextureUploads.push_back(upload);
+}
+
+void GfxRenderingAPIVulkan::ReleaseFinishedTextureUploads(bool deviceIdle) {
+    std::erase_if(mPendingTextureUploads, [&](PendingTextureUpload& upload) {
+        if (!deviceIdle && vkGetFenceStatus(mDevice, upload.Fence) != VK_SUCCESS) {
+            return false;
+        }
+        vkDestroyFence(mDevice, upload.Fence, nullptr);
+        vkFreeCommandBuffers(mDevice, mCommandPool, 1, &upload.Commands);
+        DestroyBuffer(upload.Staging);
+        return true;
+    });
+}
+
 void GfxRenderingAPIVulkan::TransitionImageLayout(VkImage image, uint32_t baseMipLevel,
                                                    uint32_t levelCount,
                                                    VkImageLayout oldLayout,
@@ -671,8 +701,23 @@ void GfxRenderingAPIVulkan::UploadTextureLevel(TextureRecord& texture, uint32_t 
     vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                          &toShaderRead);
-    EndImmediateCommands(commandBuffer);
-    DestroyBuffer(staging);
+    if (firstUpload) {
+        // The levels not uploaded yet only have to be readable.
+        if (texture.MipLevels > 1) {
+            VkImageMemoryBarrier rest = toShaderRead;
+            rest.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            rest.srcAccessMask = 0;
+            rest.subresourceRange.baseMipLevel = 1;
+            rest.subresourceRange.levelCount = texture.MipLevels - 1;
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                                 nullptr, 1, &rest);
+        }
+        SubmitTextureUpload(commandBuffer, staging);
+    } else {
+        EndImmediateCommands(commandBuffer);
+        DestroyBuffer(staging);
+    }
     if (level == texture.UploadedMipLevels) {
         ++texture.UploadedMipLevels;
     }
@@ -715,11 +760,6 @@ void GfxRenderingAPIVulkan::CreateTextureImage(TextureRecord& texture,
             "vkBindImageMemory(texture)");
 
     UploadTextureLevel(texture, 0, rgba32Buf, width, height);
-    if (texture.MipLevels > 1) {
-        TransitionImageLayout(texture.Image, 1, texture.MipLevels - 1,
-                              VK_IMAGE_LAYOUT_UNDEFINED,
-                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    }
     VkImageViewCreateInfo viewInfo{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     viewInfo.image = texture.Image;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;

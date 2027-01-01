@@ -70,6 +70,7 @@ private:
                oot3d::recomp::a32::ExecutionResult *result, std::uint32_t *blocksConsumed);
   void ApplyScissor(const Step &step);
   bool LogoPair(std::uint32_t pass) const;
+  bool FadeAlone(std::uint32_t pass) const;
   // Reframed's file board pass after the native 0x002F9A1C regeneration.
   void AdjustBoard(std::uint32_t board);
 

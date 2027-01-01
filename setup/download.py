@@ -6,12 +6,10 @@ has. This project does not host, change or pass on any of them.
 import hashlib, os, urllib.request
 from pathlib import Path
 from core import Problem
+from game import DOWNLOADS, GAME
 
-BASE = "https://github.com/coccofresco/TriAevum/releases/download/moonfall-curse-v0.5.0-alpha.1/"
-PACKAGES = {   # platform: (file name, size, sha256 as published on the release page)
-    "windows": ("Moonfall_Curse-v0.5.0-alpha.1-Windows-x64.zip", 568369897,
-                "7bebaa57ef18284bc5700fd156c036957ab9c0871123b30e1c4606ecea3dd13f"),
-}
+BASE = DOWNLOADS
+PACKAGES = {"windows": GAME["PACKAGE"]}      # file name, size, sha256 as published on the release page
 
 
 def fetch(platform, folder, progress=lambda done, total: None, stop=lambda: False, base=BASE):

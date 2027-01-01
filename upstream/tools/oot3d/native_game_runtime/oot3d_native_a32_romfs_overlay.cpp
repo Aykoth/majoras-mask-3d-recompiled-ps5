@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <limits>
+#include <string_view>
 
 namespace Oot3dNativeGame {
 namespace {
@@ -33,6 +35,29 @@ bool ReadAt(std::ifstream &stream, uint64_t offset, std::span<uint8_t> bytes) {
 bool Fail(std::string *error, std::string message) {
     if (error != nullptr) *error = std::move(message);
     return false;
+}
+
+// misc/menu_link.zar is the Link who stands on the file selection once the
+// game has been completed. Vanilla+ Link 1.9 replaces it with an empty stub
+// (one triangle), which would remove him: such a stub is not applied.
+// EXPECTED and REPLACEMENT are one file record's payload offset and size.
+bool IsEmptyMenuLink(std::ifstream &stream, uint64_t baseViewSize, uint64_t tailFileOffset,
+                     uint64_t tailBytes, std::span<const uint8_t> expected,
+                     std::span<const uint8_t> replacement,
+                     const NativeA32RomFsOverlay::BaseReader &base) {
+    std::array<uint8_t, 4> dataOffset{};
+    std::array<uint8_t, 256> head{};
+    if (expected.size() != 16U || replacement.size() != 16U || baseViewSize < 40U) return false;
+    const uint64_t nativeSize = Le64(expected.data() + 8), size = Le64(replacement.data() + 8);
+    if (size < head.size() || size >= nativeSize / 4U || !base(36U, dataOffset)) return false;
+    const uint64_t payload = Le32(dataOffset.data()) + Le64(replacement.data());
+    if (payload < baseViewSize || payload - baseViewSize > tailBytes ||
+        size > tailBytes - (payload - baseViewSize) ||
+        !ReadAt(stream, tailFileOffset + (payload - baseViewSize), head) ||
+        std::memcmp(head.data(), "ZAR\x01", 4U) != 0)
+        return false;
+    constexpr std::string_view kModel = "menu_link_omote.cmb";
+    return std::search(head.begin(), head.end(), kModel.begin(), kModel.end()) != head.end();
 }
 
 } // namespace
@@ -125,6 +150,11 @@ std::shared_ptr<const NativeA32RomFsOverlay> NativeA32RomFsOverlay::Load(
         if (actual != expected) {
             Fail(error, prefix + "does not match this RomFS image; run Forge again");
             return nullptr;
+        }
+        if (IsEmptyMenuLink(stream, baseViewSize, overlay->mTailFileOffset, tailBytes, expected,
+                            patch.Bytes, base)) {
+            std::fprintf(stderr, "TRIAEVUM_ROMFS_OVERLAY menu_link=native (the mod's model is empty)\n");
+            continue;
         }
         overlay->mPatches.push_back(std::move(patch));
     }

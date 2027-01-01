@@ -78,6 +78,8 @@
 #include "oot3d_top_screen_camera_guest.h"
 #include "oot3d_top_screen_controls.h"
 #include "oot3d_top_screen_frontend_composition.h"
+#include "triaevum_menu_page_hold.h"
+#include "triaevum_frontend_fades.h"
 #include "oot3d_top_screen_gameplay_actions.h"
 #include "oot3d_top_screen_gameplay_action_consumer.h"
 #include "oot3d_top_screen_item_guest.h"
@@ -331,6 +333,12 @@ private:
   // any save file, so loading it makes the game read its saves again.
   void ServiceTitlePoint();
   void ServiceCheats();
+#if defined(__PROSPERO__)
+  // The recorder of the last minute (triaevum_flight_recorder.h), once per
+  // guest frame, and the player's problem report (the file's name, or empty).
+  void ServiceRecorder();
+  std::string WriteProblemReport();
+#endif
   enum class TitlePointPhase : uint8_t { Off, Waiting, Ready };
   TitlePointPhase titlePointPhase = TitlePointPhase::Off;
   std::filesystem::path titlePointPath;
@@ -596,6 +604,10 @@ private:
   // precompiled title module really are counted instead of assumed.
   bool watchReportRequested = false;
   uint64_t lastSelectedTopTransferCompletionId = 0;
+  Oot3dNativeGame::MenuPageHold menuPageHold;
+  uint32_t menuPageTraced = 0U;
+  Oot3dNativeGame::ModeChoiceClose modeChoiceClose;
+  uint32_t ReadMenuPage();
   NativeA32PicaSubmissionStats picaStats;
   NativeA32VisualStats visualStats;
   Oot3dNativeGame::Oot3dPicaVisualInterpolationTiming visualInterpolationTiming;

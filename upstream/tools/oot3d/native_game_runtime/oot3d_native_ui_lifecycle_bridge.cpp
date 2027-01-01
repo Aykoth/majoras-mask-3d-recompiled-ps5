@@ -849,6 +849,13 @@ void Oot3dNativeUiLifecycleBridge::CaptureState() {
                                           &itemsHintError)) {
     itemsHintCursor = {};
   }
+  // Nothing to describe on an empty square. The host's own column (a selected
+  // shortcut) is not part of the native grid.
+  if (itemsHintCursor.Active &&
+      (mTopScreenItemsShortcuts == nullptr ||
+       mTopScreenItemsShortcuts->Shortcuts().SelectedRow < 0) &&
+      TopScreenItemsCursorOnEmptySquare(mMemory))
+    itemsHintCursor = {};
   AdvanceTopScreenItemsHintState(mTopScreenItemsHint, itemsHintCursor);
 }
 

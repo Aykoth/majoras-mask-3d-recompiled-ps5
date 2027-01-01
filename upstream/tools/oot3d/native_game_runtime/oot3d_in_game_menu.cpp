@@ -1,4 +1,7 @@
 #include "triaevum_cheats.h"
+#ifdef __PROSPERO__
+#include "fast/extension/ps5_grass_trial.h"
+#endif
 #include "oot3d_in_game_menu.h"
 
 #include "oot3d_menu_audio.h"
@@ -682,7 +685,12 @@ void InGameMenu::BuildGraphicsTab(Menu::Document &document) {
       {"Off", "Albedo-preserving preview", "PICA material toon"},
       [](const auto &s) { return static_cast<int>(s.Effects.Toon); },
       [](auto &s, int value) { s.Effects.Toon = static_cast<ToonMode>(value); }));
-  {
+#ifdef __PROSPERO__
+  const bool grassOffered = Fast::Extension::Ps5GrassOffered();
+#else
+  constexpr bool grassOffered = true;
+#endif
+  if (grassOffered) {
     Row row;
     row.Key = "Grass";
     row.Kind = RowKind::Choice;
@@ -700,7 +708,7 @@ void InGameMenu::BuildGraphicsTab(Menu::Document &document) {
     row.Modified = [this] { return mGraphics.Grass.Quality != mBaseline.Grass.Quality; };
     tab.Rows.push_back(std::move(row));
   }
-  {
+  if (grassOffered) {
     Row row;
     row.Key = "Distant grass cards";
     row.Kind = RowKind::Toggle;
@@ -1341,6 +1349,19 @@ void InGameMenu::BuildGameTab(Menu::Document &document) {
     row.Activate = [this]() -> WriteResult {
       mOwners.Host.OpenAdvancedSettings();
       return {"Opening F1", false};
+    };
+    tab.Rows.push_back(std::move(row));
+  }
+  if (host.ReportProblem) {
+    Row row;
+    row.Key = "Report a problem";
+    row.Kind = RowKind::Action;
+    row.Help = "Did something just go wrong? Open this menu within a minute and press here: the last minute of play "
+               "is saved to a file in the game's reports folder. Send that file and tell us what you saw.";
+    row.Activate = [this]() -> WriteResult {
+      const auto name = mOwners.Host.ReportProblem();
+      if (name.empty()) return {"The report could not be saved", true};
+      return {"Saved: reports/" + name, false};
     };
     tab.Rows.push_back(std::move(row));
   }

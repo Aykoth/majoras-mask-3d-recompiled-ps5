@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 #include "oot3d_n64_ui_renderer.h"
 #include "oot3d_top_screen_ocarina.h"
 #include "oot3d_native_a32_memory.h"
@@ -36,6 +38,14 @@ private:
     oot3d::ui::UiTexturePixels Pixels;
   };
   std::vector<Texture> mTextures;
+  // The songs already shown: stepping back to one builds nothing.
+  struct Built {
+    std::uint32_t Message = 0, Language = 0, Song = 0;
+    std::vector<oot3d::ui::UiPrimitive> Primitives;
+    std::vector<Texture> Textures;
+  };
+  std::vector<Built> mBuilt;
+  std::chrono::steady_clock::time_point mBuildStart{};
   std::uint32_t mMessage = 0;
   std::uint32_t mLanguage = 0;
   enum class Phase { Idle, Allocate, Create, Destroy, Free };

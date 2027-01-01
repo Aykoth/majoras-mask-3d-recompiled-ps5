@@ -1088,6 +1088,11 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
                                VkImageLayout oldLayout, VkImageLayout newLayout);
     VkCommandBuffer BeginImmediateCommands();
     void EndImmediateCommands(VkCommandBuffer commandBuffer);
+    // A new texture's upload: submitted ahead of the frame that samples it, on
+    // the same queue, so nothing waits. Its staging memory is released once the
+    // GPU is done with it.
+    void SubmitTextureUpload(VkCommandBuffer commandBuffer, BufferAllocation staging);
+    void ReleaseFinishedTextureUploads(bool deviceIdle);
     void CreateTextureImage(TextureRecord& texture, const uint8_t* rgba32Buf,
                             uint32_t width, uint32_t height);
     void UploadTextureLevel(TextureRecord& texture, uint32_t level, const uint8_t* rgba32Buf,
@@ -1527,6 +1532,12 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     void WithdrawFailedUpscaler(Extension::UpscalerProvider provider);
     std::string mReportedUpscalerFallback;
     std::array<std::vector<BufferAllocation>, kFramesInFlight> mRetiredNativePicaGeometryBuffers;
+    struct PendingTextureUpload {
+        VkFence Fence = VK_NULL_HANDLE;
+        VkCommandBuffer Commands = VK_NULL_HANDLE;
+        BufferAllocation Staging;
+    };
+    std::vector<PendingTextureUpload> mPendingTextureUploads;
     Extension::PicaShaderPipelineCache mPicaShaderPipelineCache;
     Extension::PicaAotShaderPack mPicaAotShaderPack;
     Renderer::SpirvCache mCompiledShaderCache;

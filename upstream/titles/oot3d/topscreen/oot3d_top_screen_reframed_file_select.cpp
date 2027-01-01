@@ -138,6 +138,14 @@ bool TopScreenReframedFileSelect::LogoPair(std::uint32_t pass) const {
          ReadF(fade + 15U * 4U) == 200.0F && ReadF(fade + 16U * 4U) == 120.0F;
 }
 
+// Without a logo the stage holds only that full-screen fade.
+bool TopScreenReframedFileSelect::FadeAlone(std::uint32_t pass) const {
+  if (Read32(pass + 0x24U) != 1U || Read32(pass + 0x764U) != 0U) return false;
+  const auto fade = Read32(pass + 0x394U);
+  return fade != 0U && Read32(fade) == kBoardVtable &&
+         ReadF(fade + 15U * 4U) == 200.0F && ReadF(fade + 16U * 4U) == 120.0F;
+}
+
 bool TopScreenReframedFileSelect::Begin(std::uint32_t pc,
                                         oot3d::recomp::a32::GuestState &state) {
   mSteps.clear();
@@ -208,15 +216,11 @@ bool TopScreenReframedFileSelect::Begin(std::uint32_t pc,
         split.Words[0] = argument;
         mSteps.push_back(split);
         Call(kPassStage4, {argument});
-        Viewport(0U, 0, 480U, 400);
-        split.Type = Step::Kind::LogoSwap;
-        mSteps.push_back(split);
-        Call(kPassStage4, {argument});
         split.Type = Step::Kind::LogoRestore;
         mSteps.push_back(split);
-      } else {
+      } else if (!FadeAlone(argument)) {
         Call(kPassStage4, {argument});
-      }
+      }  // The fade is drawn last, over the file interface too.
       // The late file-selection overlay that follows the logo.
       Viewport(48U, 0, 384U, 180);
       break;
@@ -252,6 +256,18 @@ bool TopScreenReframedFileSelect::Begin(std::uint32_t pc,
       drawInterface();
       Scissor(0U, 0U, 0U, 479U, 399U);
       Viewport(0U, 0, 480U, 400);
+      if (FadeAlone(argument)) {
+        Call(kPassStage4, {argument});
+      } else if (LogoPair(argument)) {
+        for (const auto type : {Step::Kind::LogoSplit, Step::Kind::LogoSwap, Step::Kind::Call,
+                                Step::Kind::LogoRestore}) {
+          Step step;
+          step.Type = type;
+          step.Entry = kPassStage4;
+          step.Words[0] = argument;
+          mSteps.push_back(step);
+        }
+      }
       break;
     }
     default:

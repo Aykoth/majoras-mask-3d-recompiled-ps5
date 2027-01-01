@@ -884,6 +884,9 @@ bool AppendTopScreenNativeItemIconCopies(
   };
   const float alphaScale = std::clamp(nativeAlpha, 0.0F, 1.0F);
   TopScreenNativeItemOpacity observedOpacity;
+  // The regions run ZR, X, Y, ZL; the press offsets run X, Y, ZR, ZL like the
+  // circles, so each icon must look its own button up to move with it.
+  constexpr std::array<std::uint8_t, 4> kRegionOffsetLane{2U, 0U, 1U, 3U};
   for (std::uint32_t source = 0U; source < 5U; ++source) {
     std::array<float, 12> positions{};
     std::array<float, 8> uvs{};
@@ -934,8 +937,8 @@ bool AppendTopScreenNativeItemIconCopies(
     const float destinationY =
         (region != nullptr ? static_cast<float>(region->DestinationCenterY)
                            : 300.0F) +
-        (regionIndex < nativeVerticalOffsets.size()
-             ? nativeVerticalOffsets[regionIndex]
+        (regionIndex < kRegionOffsetLane.size()
+             ? nativeVerticalOffsets[kRegionOffsetLane[regionIndex]]
              : 0.0F);
     const float scale = region != nullptr ? region->Scale : 1.0F;
     std::array<TopScreenVec2, 4> transformed{};

@@ -16,6 +16,14 @@
 
 namespace Fast::Extension {
 
+// Both products have no interactive grass on the PS5 (too slow): the start
+// code sets this. Not rendered and not in the menus, whatever a preset
+// or saved settings say.
+inline bool Ps5GrassOffered() {
+    static const bool offered = std::getenv("TRIAEVUM_PS5_NO_GRASS") == nullptr;
+    return offered;
+}
+
 inline double Ps5GrassTrialSeconds() {
     static const double seconds = [] {
         const char* value = std::getenv("TRIAEVUM_PS5_GRASS_TRIAL");
@@ -38,6 +46,10 @@ inline Ps5GrassPhase Ps5GrassCurrentPhase() {
 }
 
 inline void ApplyPs5GrassTrial(GraphicsSettings& effective, uint64_t& revision) {
+    if (!Ps5GrassOffered()) {
+        effective.Grass.Quality = GrassQuality::Off;
+        return;
+    }
     if (Ps5GrassTrialSeconds() <= 0.0 || effective.Grass.Quality == GrassQuality::Off) return;
     const uint64_t kind = Ps5GrassCurrentPhase().Index % 3U;
     if (kind == 1U) effective.Grass.Quality = GrassQuality::Off;

@@ -100,13 +100,10 @@ BuildTopScreenItemsHintGeometry(const TopScreenItemsHintRuntimeState &state,
   auto question = kQuestionTemplate;
   select.Width = state.Cursor.Width * 0.8F;
   select.Height = AspectHeight(select.Width, select);
-  select.Y = state.Cursor.MaximumY + 4.0F;
-  if (select.Y + select.Height > 224.0F) {
-    select.Y = state.Cursor.MinimumY - 4.0F - select.Height;
-  }
-  select.Y -= 4.0F;
-
   question.Height = select.Height * 1.45F;
+  // 3.0 puts the pair under the cursor, on the item of the next row. Here it
+  // stays inside the selected square, along its top: amounts are at the bottom.
+  select.Y = state.Cursor.MinimumY + (question.Height - select.Height) * 0.5F;
   question.Width = AspectWidth(question.Height, question);
   const float totalWidth = select.Width + 3.0F + question.Width;
   const float minimumX = state.Cursor.ScreenOffsetX + kMinimumNativeX;

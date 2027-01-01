@@ -15,6 +15,10 @@ bool ReadTopScreenItemsHintCursorBounds(const NativeA32Memory &memory,
                                         TopScreenItemsHintCursorBounds *bounds,
                                         std::string *error = nullptr);
 
+// The native cursor is on a square of the grid without an item (false when
+// that cannot be read).
+bool TopScreenItemsCursorOnEmptySquare(const NativeA32Memory &memory);
+
 // 3.0 0x005E2BA8: the same scan of the Gear cursor owner 0x00504480, placed
 // with the legend's projection 0.8 (native X + 40) of 0x005E9A58.
 bool ReadTopScreenGearCursorBounds(const NativeA32Memory &memory,

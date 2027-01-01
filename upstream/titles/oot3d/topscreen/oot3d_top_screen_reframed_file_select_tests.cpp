@@ -176,14 +176,56 @@ void TestLogoSplitAndRestore(NativeA32Memory &memory) {
     if (state.r[14] != kReframedFileLogoCall) break;
   }
   Require(IsViewport(branches.front(), 290U, 114, 324U, 324), "logo viewport is not (290,114,324,324)");
-  Require(drawnNode == std::vector<std::uint32_t>{logo, fade} &&
-              drawnCount == std::vector<std::uint32_t>{1U, 1U},
-          "logo and fade were not drawn as separate single-node passes");
+  Require(drawnNode == std::vector<std::uint32_t>{logo} && drawnCount == std::vector<std::uint32_t>{1U},
+          "the logo was not drawn alone");
   Require(Read(memory, kPass + 0x394U) == logo && Read(memory, kPass + 0x24U) == 2U,
           "the native logo pass was not restored");
   Require(IsViewport(branches.back(), 48U, 0, 384U, 180) &&
               branches.back().Return == kReframedFileLogoCall + 4U,
           "the late overlay viewport (48,0,384,180) did not end the logo site");
+  // The fade ends the pass over the full screen, above the file interface.
+  state = Caller(memory, kReframedFileFinishCall);
+  branches.clear();
+  drawnNode.clear();
+  while (runtime.Execute(kReframedFileFinishCall, state, &result, &blocks)) {
+    branches.push_back({state.r[15], state.r[14], {state.r[0], state.r[1], state.r[2], state.r[3]}});
+    if (state.r[15] == 0x004228E4U) {
+      drawnNode.push_back(Read(memory, kPass + 0x394U));
+      Require(Read(memory, kPass + 0x24U) == 1U, "the fade was not drawn alone");
+    }
+    if (state.r[14] != kReframedFileFinishCall) break;
+  }
+  Require(branches.size() >= 3U && drawnNode == std::vector<std::uint32_t>{fade} &&
+              IsViewport(branches[branches.size() - 3U], 0U, 0, 480U, 400) &&
+              branches[branches.size() - 2U].Target == 0x004228E4U &&
+              branches.back().Target == kReframedFileFinishCall + 4U,
+          "the fade after a logo did not end the pass over the full screen");
+  Require(Read(memory, kPass + 0x394U) == logo && Read(memory, kPass + 0x24U) == 2U,
+          "the native logo pass was not restored after the fade");
+  Write(memory, kPass + 0x24U, 0U);
+}
+
+// Without a logo the fade is drawn last, full screen, over the interface.
+void TestFadeAloneCoversInterface(NativeA32Memory &memory) {
+  TopScreenReframedFileSelect runtime(memory);
+  SetFileSelect(memory, 7U);
+  constexpr std::uint32_t fade = 0x00750100U;
+  Write(memory, kPass + 0x24U, 1U);
+  Write(memory, kPass + 0x764U, 0U);
+  Write(memory, kPass + 0x394U, fade);
+  Write(memory, fade, 0x004EBD60U);
+  WriteF(memory, fade + 60U, 200.0F);
+  WriteF(memory, fade + 64U, 120.0F);
+  auto logo = Caller(memory, kReframedFileLogoCall);
+  for (const auto &branch : Run(runtime, kReframedFileLogoCall, logo))
+    Require(branch.Target != 0x004228E4U, "a lone fade was drawn in the logo viewport");
+  auto state = Caller(memory, kReframedFileFinishCall);
+  const auto branches = Run(runtime, kReframedFileFinishCall, state);
+  const auto last = branches.size() - 1U;
+  Require(IsViewport(branches[last - 1U], 0U, 0, 480U, 400) && branches[last].Target == 0x004228E4U &&
+              branches[last].Arguments[0] == kPass && branches[last].Return == kReframedFileFinishCall + 4U,
+          "the lone fade did not end the pass over the full screen");
+  Write(memory, kPass + 0x24U, 0U);
 }
 
 void TestCaptionCallbackAndBoards(NativeA32Memory &memory) {
@@ -361,6 +403,7 @@ int main() {
   TestFinishDrawsInterfaceTwice(memory);
   TestSceneKeepsAspect(memory);
   TestLogoSplitAndRestore(memory);
+  TestFadeAloneCoversInterface(memory);
   TestCaptionCallbackAndBoards(memory);
   TestLeatherSkipped(memory);
   TestBoardGeometry(memory);

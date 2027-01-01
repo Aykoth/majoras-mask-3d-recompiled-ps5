@@ -1,5 +1,6 @@
 // Block-entry policy of the A32 window: widescreen projection and guest observation hooks.
 #include "oot3d_native_a32_window_shared.h"
+#include "triaevum_frontend_fades.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -8,6 +9,8 @@
 #include <vector>
 
 namespace Oot3dA32Window {
+
+static Oot3dNativeGame::FileChosenCover gFileChosenCover;
 
 void ApplyNativeWidescreenProjectionPolicy(
     uint32_t pc, oot3d::recomp::a32::GuestState &state,
@@ -137,6 +140,9 @@ void ApplyNativeWidescreenProjectionPolicy(
     if (runtime.SceneViewProbe != nullptr) {
       runtime.SceneViewProbe->ObservePlayState(state.r[1]);
     }
+    if (uint32_t mode = 0U; gFileChosenCover.Chosen() && runtime.TraceMemory != nullptr &&
+                            runtime.TraceMemory->Read32(kNativeGameMode, &mode))
+      gFileChosenCover.PlayerUpdated(mode);
     if (runtime.CollectExtendedDiagnostics &&
         runtime.PlayerTimingProbe != nullptr) {
       constexpr size_t kMaximumPlayerTimingEvents = 4096U;
@@ -505,8 +511,20 @@ void ApplyNativeWidescreenProjectionPolicy(
                     // Reframed draws the file interface into the upper pass
                     // itself; the lower targets stay native.
                     !Oot3dNativeGame::TopScreenReframedFileSelect::Active(*runtime.TraceMemory));
+        // Between a chosen file's menu and its first scene the lower screen is
+        // black and the upper one is not redrawn: the relocated canvas then
+        // covers the whole upper target instead of its centre.
+        uint32_t gameMode = 0U, fileBoard = 0U;
+        if (runtime.TraceMemory->Read32(kNativeGameMode, &gameMode) &&
+            runtime.TraceMemory->Read32(0x00504FB0U, &fileBoard)) {
+          const bool before = gFileChosenCover.Chosen();
+          if (gFileChosenCover.Observe(gameMode, fileBoard) && !before)
+            std::fprintf(stderr, "TRIAEVUM_FILE_MENU chosen mode=%u board=%u frontend=%d\n",
+                         gameMode, fileBoard, frontendPlan.Handled ? 1 : 0);
+        }
         if (frontendPlan.Handled) {
           plan = frontendPlan;
+          if (gFileChosenCover.Chosen()) Oot3dNativeGame::CoverTopScreenWithFrontendTarget(plan);
         } else {
           Oot3dNativeGame::TopScreenWidePageState page;
           Oot3dNativeGame::WidenTopScreenPauseTargetForPage(

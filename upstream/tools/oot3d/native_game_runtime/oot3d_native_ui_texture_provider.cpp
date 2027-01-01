@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -290,6 +291,40 @@ ResolveOot3dNativeUiTextureDescriptor(std::string_view semanticName,
     return resolved;
 }
 
+namespace {
+// Generated A4 text as white with coverage, what the general decoder and the
+// neutral-RGB step below give. A song name is a few letters on a large sheet,
+// so blank bytes cost nothing.
+bool DecodeGeneratedTextA4(std::uint8_t format, std::span<const std::uint8_t> bytes,
+                           oot3d::ui::UiTexturePixels& pixels) {
+    const std::size_t width = pixels.width, height = pixels.height;
+    if (format != 11U || width == 0U || height == 0U || width % 8U != 0U || height % 8U != 0U ||
+        bytes.size() < width * height / 2U) {
+        return false;
+    }
+    constexpr std::array<std::uint8_t, 4> kBlank{255, 255, 255, 0};
+    std::uint32_t blank = 0;
+    std::memcpy(&blank, kBlank.data(), sizeof(blank));
+    pixels.rgba8.resize(width * height * 4U);
+    for (std::size_t pixel = 0; pixel < width * height; ++pixel) {
+        std::memcpy(pixels.rgba8.data() + pixel * 4U, &blank, sizeof(blank));
+    }
+    for (std::size_t at = 0; at < width * height / 2U; ++at) {
+        const std::uint8_t packed = bytes[at];
+        if (packed == 0U) continue;
+        const std::size_t tile = at / 32U;
+        for (std::size_t half = 0; half < 2U; ++half) {
+            const std::size_t m = (at % 32U) * 2U + half;
+            const std::size_t x = tile % (width / 8U) * 8U + ((m & 1U) | (m >> 1U & 2U) | (m >> 2U & 4U));
+            const std::size_t y = tile / (width / 8U) * 8U + ((m >> 1U & 1U) | (m >> 2U & 2U) | (m >> 3U & 4U));
+            pixels.rgba8[(y * width + x) * 4U + 3U] =
+                static_cast<std::uint8_t>((packed >> (half * 4U) & 15U) * 17U);
+        }
+    }
+    return true;
+}
+} // namespace
+
 Oot3dNativeA32UiTextureProvider::Oot3dNativeA32UiTextureProvider(
     const Oot3dPicaPhysicalMemoryView& memory,
     const TopScreenTextureOverridePack* textureOverrides) noexcept
@@ -469,6 +504,9 @@ bool Oot3dNativeA32UiTextureProvider::Resolve(
             pixels.height = transformed.ReplacementHeight;
         }
         coverageBytes = transformed.ResolvedBytes();
+    }
+    if (generatedText && DecodeGeneratedTextA4(encoding->native_pica_format, coverageBytes, pixels)) {
+        return true;
     }
     if (!Oot3d::Renderer::DecodePicaTextureRgba8(
             encoding->native_pica_format, pixels.width,

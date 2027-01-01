@@ -3108,15 +3108,13 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                         draw, booleanUniforms,
                         draw.VertexUniformBytes.subspan(
                             Extension::kPicaPackedVertexFloatOffset),
-                        // A title with an extended interface frame (Moonfall)
-                        // places its transition picture up to two native
-                        // pixels off the screen's edges.
-                        16U, draw.UiFrameExtensionY > 1.0F ? 0.02F : 1.0e-3F);
+                        // Both games may place a transition picture up to two
+                        // native pixels off the screen's edges.
+                        16U, 0.02F);
             }
-            // Such a title's covering picture that is blended over the scene
-            // is a transition, not a movie frame: no black bars around it.
-            if (draw.UiFrameExtensionY > 1.0F &&
-                !Renderer3ds::PicaBlendReplacesDestination(draw.Blend)) {
+            // A covering picture that is blended over the scene is a
+            // transition, not a movie frame: no black bars around it.
+            if (!Renderer3ds::PicaBlendReplacesDestination(draw.Blend)) {
                 frameContent.SamplesOnlyAlphaFreeTextures = false;
             }
         }

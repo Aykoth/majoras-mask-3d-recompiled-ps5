@@ -381,8 +381,14 @@ PollNativeA32Input(Fast::Fast3dWindow &window,
     pollingState.MoonJumpHeld = !hostGuiVisible && padButton(SDL_CONTROLLER_BUTTON_LEFTSTICK) &&
                                 !padButton(SDL_CONTROLLER_BUTTON_RIGHTSTICK);
     // TRIAEVUM_PAD_TRACE=1: each change of the pad's buttons (SDL order).
+    // The PS5's recorder of the last minute keeps them too.
     static const bool padTrace = std::getenv("TRIAEVUM_PAD_TRACE") != nullptr;
-    if (padTrace) {
+#if defined(__PROSPERO__)
+    constexpr bool padRecorded = true;
+#else
+    constexpr bool padRecorded = false;
+#endif
+    if (padTrace || padRecorded) {
       uint32_t held = 0;
       for (int button = 0; button < SDL_CONTROLLER_BUTTON_MAX; ++button)
         if (padButton(static_cast<SDL_GameControllerButton>(button))) held |= 1U << button;
@@ -390,7 +396,7 @@ PollNativeA32Input(Fast::Fast3dWindow &window,
         if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8192) held |= 1U << 30;
         if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8192) held |= 1U << 31;
       }
-      if (held != pollingState.TracedPadButtons)
+      if (padTrace && held != pollingState.TracedPadButtons)
         std::fprintf(stderr, "TRIAEVUM_PAD ms=%u held=%06x\n", SDL_GetTicks(), held);
       pollingState.TracedPadButtons = held;
     }

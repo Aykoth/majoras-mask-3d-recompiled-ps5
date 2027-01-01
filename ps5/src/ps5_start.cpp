@@ -24,6 +24,9 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#include "triaevum_build_tag.h"
+#include "triaevum_flight_recorder.h"
+
 extern "C" int sceKernelDebugOutText(int channel, const char* text);
 
 #ifndef TRIAEVUM_PS5_TITLE
@@ -33,6 +36,12 @@ extern "C" int sceKernelDebugOutText(int channel, const char* text);
 extern "C" int sceSystemServiceLoadExec(const char* path, const char* const* arguments);
 // Counted by the renderer (gfx_vulkan_frame.cpp).
 extern "C" { volatile unsigned gPs5FramesBegun = 0; }
+// The last minute of play (triaevum_flight_recorder.h).
+extern "C" {
+char gTriaevumRecorder[kTriaevumRecorderLines][kTriaevumRecorderLine] = {};
+volatile unsigned gTriaevumRecorderCount = 0;
+const char gTriaevumBuildTag[] = TRIAEVUM_PS5_BUILD;
+}
 
 namespace {
 
@@ -47,6 +56,16 @@ void RawLine(const char* text, int length) {
     if (gLog >= 0)
         (void)!write(gLog, text, size_t(length));
     sceKernelDebugOutText(0, text);
+}
+
+// The recorder's last seconds, with write() only.
+void LogRecorder(unsigned lines) {
+    const unsigned count = gTriaevumRecorderCount;
+    if (lines > count) lines = count;
+    for (unsigned i = count - lines; i != count; ++i) {
+        const char* line = gTriaevumRecorder[i % kTriaevumRecorderLines];
+        if (gLog >= 0) (void)!write(gLog, line, strnlen(line, kTriaevumRecorderLine));
+    }
 }
 
 void LogFrames(void* const* frames, int count) {
@@ -92,10 +111,11 @@ void OnFault(int signal, siginfo_t* info, void* context) {
     LogFrames(&pc, 1);
     void* frames[48];
     LogFrames(frames, ps5_backtrace(frames, 48));
+    LogRecorder(150);
     PassToSystem(signal); // returning repeats the fault, now with the system's handling
 }
 
-// Freeze reporter (TRIAEVUM_PS5_WATCHDOG=1): every thread's stack goes to the
+// Freeze reporter (TRIAEVUM_PS5_WATCHDOG=0 turns it off): every thread's stack goes to the
 // log once the renderer has begun no frame for eight seconds.
 struct ThreadEntry {
     pthread_t Id{};
@@ -160,13 +180,14 @@ void* WatchFrames(void*) {
                 RawLine(line, std::snprintf(line, sizeof line, "PS5_STALL thread=%d did not answer\n", int(&thread - gThreads)));
         }
         RawLine(line, std::snprintf(line, sizeof line, "PS5_STALL end\n"));
+        LogRecorder(150);
     }
     return nullptr;
 }
 
 void StartWatchdog() {
     const char* value = std::getenv("TRIAEVUM_PS5_WATCHDOG");
-    if (value == nullptr || value[0] != '1')
+    if (value != nullptr && value[0] == '0')
         return;
     struct sigaction action {};
     action.sa_sigaction = OnStallSignal;
@@ -191,6 +212,7 @@ void OnTerminate() {
     std::fprintf(stderr, "PS5_CRASH std::terminate: %s\n", reason);
     void* frames[48];
     LogFrames(frames, ps5_backtrace(frames, 48));
+    LogRecorder(150);
     PassToSystem(SIGABRT);
     std::abort();
 }
@@ -302,6 +324,39 @@ void StartMirror() {
     stderr = stream;
 }
 
+// A log that ends in a crash or a freeze is kept for the player to send: the
+// next two starts would overwrite it.
+void KeepFailedLog(const std::string& root, const std::string& log) {
+    FILE* in = std::fopen(log.c_str(), "rb");
+    if (in == nullptr) return;
+    std::fseek(in, 0, SEEK_END);
+    const long size = std::ftell(in), tail = 256L << 10;
+    std::fseek(in, size > tail ? size - tail : 0, SEEK_SET);
+    std::string text(std::size_t(size > tail ? tail : size), '\0');
+    text.resize(std::fread(text.data(), 1, text.size(), in));
+    struct stat status {};
+    const bool failed = text.find("PS5_CRASH") != std::string::npos || text.find("PS5_STALL no frame") != std::string::npos;
+    if (failed && fstat(fileno(in), &status) == 0) {
+        std::tm local{};
+        const std::time_t when = status.st_mtime;
+        localtime_r(&when, &local);
+        char name[64];
+        std::strftime(name, sizeof name, "/reports/crash-%Y%m%d-%H%M%S.txt", &local);
+        mkdir((root + "/reports").c_str(), 0777);
+        if (FILE* out = std::fopen((root + name).c_str(), "wb"); out != nullptr) {
+            std::string head(8192, '\0');
+            std::fseek(in, 0, SEEK_SET);
+            head.resize(std::fread(head.data(), 1, head.size(), in));
+            std::fprintf(out, "TRIAEVUM PROBLEM REPORT 1\ntitle=%s\n\n== LOG START\n", TRIAEVUM_PS5_TITLE);
+            std::fwrite(head.data(), 1, head.size(), out);
+            std::fprintf(out, "\n== LOG END\n");
+            std::fwrite(text.data(), 1, text.size(), out);
+            std::fclose(out);
+        }
+    }
+    std::fclose(in);
+}
+
 __attribute__((constructor(65535))) void StartTriAevum() {
     const std::string name = std::string("/triaevum/") + TRIAEVUM_PS5_TITLE;
     std::string root = "/data" + name;
@@ -318,6 +373,7 @@ __attribute__((constructor(65535))) void StartTriAevum() {
     mkdir((root + "/logs").c_str(), 0777);
 
     const std::string log = root + "/logs/console.log";
+    KeepFailedLog(root, log);
     rename(log.c_str(), (root + "/logs/console.previous.log").c_str());
     const int file = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0666);
     gLog = file;
@@ -358,7 +414,10 @@ __attribute__((constructor(65535))) void StartTriAevum() {
     setenv("RADV_DEBUG", "nonggc,zerovram", 0);
     setenv("RADV_PERFTEST", "cswave32,pswave32", 0);
     setenv("TRIAEVUM_PS5_PROFILE", (root + "/launch_profile.json").c_str(), 1);
+    // No interactive grass on the PS5, in either game (too slow there).
+    setenv("TRIAEVUM_PS5_NO_GRASS", "1", 1);
     const int moved = chdir(root.c_str());
+    std::fprintf(stderr, "PS5_BUILD %s\n", gTriaevumBuildTag);
     std::fprintf(stderr, "PS5_START title=%s root=%s chdir=%s\n", TRIAEVUM_PS5_TITLE, root.c_str(),
                  moved == 0 ? "ok" : std::strerror(errno));
     const std::time_t now = std::time(nullptr);

@@ -28,6 +28,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -462,6 +463,23 @@ std::unordered_map<uint64_t, IndexedTexture> IndexTexturePack(const std::filesys
         }
     }
     return index;
+}
+
+// The language-neutral pause pages of the interface pack (Items, Gear, both
+// maps, item icons, options, ocarina). The whole pack would take over 1 GiB.
+bool IsMenuPageTexture(uint64_t hash) {
+    switch (hash) {
+    case 0x18DDBB03B81C1D60ULL:
+    case 0x1B1E40F8F6E53947ULL:
+    case 0x8E797095DBD2BD5FULL:
+    case 0xEF60A5ECFCD8F99DULL:
+    case 0xCF461E58E637A97AULL:
+    case 0xD6B04AFDACA985EFULL:
+    case 0x439913BD09FA2671ULL:
+        return true;
+    default:
+        return false;
+    }
 }
 
 std::shared_ptr<const AzaharTextureReplacement> DecodeReplacement(
@@ -1000,6 +1018,7 @@ class AzaharTexturePackRuntime::Impl {
         std::string error, skipped;
         std::unordered_map<uint64_t, IndexedTexture> index;
         std::unordered_map<uint64_t, IndexedAzaharPbrMaterial> materials;
+        std::vector<uint64_t> base_hashes;
         try {
             if (configuration.LoadCustomTextures) {
                 pack = ReadPackState(loadDirectory / "pack.json", &error);
@@ -1024,7 +1043,9 @@ class AzaharTexturePackRuntime::Impl {
                 std::unordered_map<uint64_t, IndexedAzaharPbrMaterial> baseMaterials;
                 for (auto& [hash, texture] :
                      IndexTexturePack(directory, basePack, baseUnsupported, baseMaterials, &error))
-                    index.try_emplace(hash, std::move(texture));
+                    if (index.try_emplace(hash, std::move(texture)).second &&
+                        (base + 1U < configuration.BaseDirectories.size() || IsMenuPageTexture(hash)))
+                        base_hashes.push_back(hash);
                 if (!error.empty()) throw std::runtime_error(error);
                 unsupported += baseUnsupported;
             }
@@ -1047,6 +1068,11 @@ class AzaharTexturePackRuntime::Impl {
                 }
                 mPack = std::move(pack);
                 mIndex = std::move(index);
+#if defined(__PROSPERO__)
+                // The interface pack is read ahead while nothing else waits, so
+                // a page's first visit does not show the native pictures.
+                mReadAhead.assign(base_hashes.begin(), base_hashes.end());
+#endif
                 mMaterialIndex = std::move(materials);
                 mDumpUsesNewHash = dumpModern;
                 mUnsupportedFiles = unsupported;
@@ -1172,7 +1198,7 @@ class AzaharTexturePackRuntime::Impl {
             {
                 std::unique_lock lock(mMutex);
                 mWorkAvailable.wait(lock, [&] {
-                    return mStopping || mRebuildRequested || !mLoadJobs.empty() || !mDumpJobs.empty();
+                    return mStopping || mRebuildRequested || !mLoadJobs.empty() || !mDumpJobs.empty() || !mReadAhead.empty();
                 });
                 if (mRebuildRequested) {
                     rebuild = mRebuildSerial;
@@ -1193,7 +1219,24 @@ class AzaharTexturePackRuntime::Impl {
                 } else if (!mDumpJobs.empty()) {
                     dump = std::move(mDumpJobs.front());
                     mDumpJobs.pop_front();
-                } else if (mStopping) return;
+                } else if (mStopping) {
+                    return;
+                } else if (!mReadAhead.empty()) {
+                    const auto hash = mReadAhead.front();
+                    mReadAhead.pop_front();
+                    const auto indexed = mIndex.find(hash);
+                    const auto cached = mReplacementCache.find(hash);
+                    if (indexed == mIndex.end() || !LoadsTexturesLocked() || mFailedLoadHashes.contains(hash) ||
+                        mPendingLoadGenerations.contains(hash) ||
+                        (cached != mReplacementCache.end() && cached->second->Generation == mGeneration))
+                        continue;
+                    mPendingLoadGenerations.emplace(hash, mGeneration);
+                    load.Hash = hash;
+                    load.Generation = mGeneration;
+                    load.Texture = indexed->second;
+                    ++mPendingLoads;
+                    loading = true;
+                }
             }
             if (rebuild != 0) { Rebuild(configuration, rebuild, loadDirectory, dumpDirectory); continue; }
             if (loading) { Load(load); continue; }
@@ -1239,6 +1282,7 @@ class AzaharTexturePackRuntime::Impl {
     std::unordered_set<uint64_t> mFailedLoadHashes, mFailedMaterialHashes, mDumpedHashes;
     std::deque<LoadJob> mLoadJobs;
     std::deque<DumpJob> mDumpJobs;
+    std::deque<uint64_t> mReadAhead;
     size_t mPendingLoads = 0U, mPendingDumps = 0U, mDumpedCount = 0U, mUnsupportedFiles = 0U;
     std::string mLastError;
 };

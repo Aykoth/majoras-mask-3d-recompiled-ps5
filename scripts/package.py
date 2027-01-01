@@ -19,7 +19,8 @@ if app.exists():
 shutil.copytree(KIT / "sce_module", app / "sce_module")
 shutil.copyfile(eboot, app / "eboot.bin")
 param = json.loads((KIT / "sce_sys/param.json").read_text())
-param.update(titleId=title_id, conceptId=title_id[4:], contentId=f"UP9000-{title_id}_00-TRIAEVUM{name.upper():0>8}")
+param.update(contentVersion={"oot3d": "01.000.000", "mm3d": "01.000.002"}[name],   # goes up with every release
+             titleId=title_id, conceptId=title_id[4:], contentId=f"UP9000-{title_id}_00-TRIAEVUM{name.upper():0>8}")
 param["localizedParameters"]["en-US"]["titleName"] = title
 assert len(param["contentId"]) == 36, param["contentId"]
 (app / "sce_sys/param.json").write_text(json.dumps(param, indent=2) + "\n")

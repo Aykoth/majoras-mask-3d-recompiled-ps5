@@ -331,6 +331,15 @@ vec3 hiz_water_normal(vec3 world_position, float depth, vec3 direction) {
                      hiz_water.view_to_world[1].xyz * world_normal.y +
                      hiz_water.view_to_world[2].xyz * world_normal.z);
 }
+// How much of the composed water shows: none where the camera meets the
+// surface. There a ripple's shift and the mirrored view grow without bound
+// (they divide by the distance), and the title's own surface is cut by the
+// near plane while this one is not: for the frames in which the camera
+// crosses the surface they tear the picture. World units above the surface.
+float hiz_water_presence(vec3 world_position, float depth) {
+    float clearance = hiz_water.view_to_world[1].w - world_position.y;
+    return smoothstep(5.0, 25.0, clearance) * smoothstep(pc.near_plane, 3.0 * pc.near_plane, depth);
+}
 float hiz_water_fresnel(float cosine) {
     float f0 = hiz_water.parameters.z;
     float grazing = 1.0 - clamp(cosine, 0.0, 1.0);
@@ -682,15 +691,16 @@ void main() {
         }
         vec3 reflection = water_confidence > 1.0e-5 ? water_color / water_confidence : vec3(0.0);
         float weight = water_confidence / water_total;
+        float presence = hiz_water_presence(water_world, water_depth);
         if (hiz_water.medium.w > 0.0) {
             // The composed water over the scene at its opacity (medium.w; the
             // composite's strength scales the weight: undone).
             imageStore(filtered_output, pixel,
                        vec4(water_compose(uv, water_world, water_direction, water_depth, center_scene_depth,
-                                          reflection, weight), hiz_water.medium.w / max(pc.strength, 1.0e-3)));
+                                          reflection, weight), presence * hiz_water.medium.w / max(pc.strength, 1.0e-3)));
             return;
         }
-        imageStore(filtered_output, pixel, vec4(reflection, weight));
+        imageStore(filtered_output, pixel, vec4(reflection, presence * weight));
         return;
     }
     float center_depth = tile_depth[center_index];

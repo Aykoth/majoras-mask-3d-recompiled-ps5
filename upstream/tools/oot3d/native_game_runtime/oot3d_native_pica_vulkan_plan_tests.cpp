@@ -1557,6 +1557,37 @@ int main() {
                     changedNativeGeometry.IndexBytes,
             "discrete native geometry change blocked continuous transforms");
 
+    // A new effect of the same shape but with its own model and picture is not
+    // the one that just ended: no blend of their transforms.
+    auto endedEffect = repeatedPreviousA;
+    auto newEffect = relocatedCurrentA;
+    newEffect.IndexBytes[0] ^= 1U;
+    newEffect.IndexContentVersionAvailable = false;
+    newEffect.GeometryIdentityAvailable = false;
+    Oot3dNativeGame::Oot3dPicaVulkanTextureBinding effectTexture;
+    effectTexture.State.Enabled = true;
+    effectTexture.State.PhysicalAddress = 0x21000000U;
+    effectTexture.NativeBytes = {1U, 2U, 3U, 4U};
+    endedEffect.Textures = {effectTexture};
+    effectTexture.State.PhysicalAddress = 0x21004000U;
+    newEffect.Textures = {effectTexture};
+    repeatedPreviousFrame.Draws = {endedEffect};
+    repeatedCurrentFrame.Draws = {newEffect};
+    Require(Oot3dNativeGame::SampleOot3dPicaVisualFrame(
+                repeatedPreviousFrame, repeatedCurrentFrame, 0.5F,
+                repeatedSample) &&
+                repeatedSample.MatchedDraws == 1U,
+            "a relocated effect with the same picture lost its interpolation");
+    newEffect.Textures[0].NativeBytes = {5U, 6U, 7U, 8U};
+    repeatedCurrentFrame.Draws = {newEffect};
+    Require(Oot3dNativeGame::SampleOot3dPicaVisualFrame(
+                repeatedPreviousFrame, repeatedCurrentFrame, 0.5F,
+                repeatedSample) &&
+                repeatedSample.MatchedDraws == 0U &&
+                repeatedSample.Draws[0].VertexShader.Uniforms.Floats[0][0] ==
+                    newEffect.VertexShader.Uniforms.Floats[0][0],
+            "a new effect was blended with a different one that ended");
+
     std::cout << "oot3d_native_pica_vulkan_plan_tests: ok\n";
     return 0;
 }

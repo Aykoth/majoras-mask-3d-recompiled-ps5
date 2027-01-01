@@ -1,4 +1,5 @@
 #include "oot3d_top_screen_ocarina_text_runtime.h"
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -147,6 +148,19 @@ int main() {
   catch (const std::runtime_error &) { failed = true; }
   Require(failed && runtime.Releases() == 3 && runtime.Builds() == 1,
           "failed texture did not release native resources");
+  // A song already shown comes back without native work, as it was: only the
+  // rows with letters are kept (half of the 8-row sheet, two more to filter).
+  Require(memory.Write32(0x00510F3C, 1) && runtime.Prepare(geometry, &error) && !runtime.NeedsExecution(),
+          "a song already shown was built again");
+  runtime.Append(primitives);
+  oot3d::ui::UiTexturePixels kept;
+  Require(primitives.size() == 2 && runtime.Resolve(primitives[0].texture, kept, &error) && kept.width == 8 &&
+              kept.height == 6 && kept.rgba8.size() == 8U * 6U * 4U && primitives[0].uv.y == 0.0F &&
+              std::abs(primitives[0].uv.height - 4.0F / 6.0F) < 0.0001F && runtime.Builds() == 1,
+          "the kept song name lost its picture");
+  ++geometry.Song;
+  Require(memory.Write32(0x004D5484, 8) && runtime.Prepare(geometry, &error), "cannot select another song");
+  --geometry.Song;
   runtime.Reset();
   Require(memory.Write32(0x003448C8, 0xFFFFF100) && !runtime.Prepare(geometry, &error),
           "language owner pointer overflow was accepted");

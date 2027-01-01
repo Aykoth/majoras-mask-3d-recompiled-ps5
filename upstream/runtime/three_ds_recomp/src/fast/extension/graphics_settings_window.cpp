@@ -1,5 +1,6 @@
 #include "fast/extension/graphics_settings_window.h"
 #include "fast/extension/grass_scene_bridge.h"
+#include "fast/extension/ps5_grass_trial.h"
 #include "fast/extension/graphics_settings_runtime.h"
 #include "fast/extension/settings_panel_widgets.h"
 #include <algorithm>
@@ -312,7 +313,12 @@ void GraphicsSettingsPanel::Draw() {
             DrawLightingTab(lightingTabs);
             ImGui::EndTabItem();
         }
-        if (!nativeRequired && ImGui::BeginTabItem("Grass")) {
+#if defined(__PROSPERO__)
+        const bool grassOffered = Ps5GrassOffered();
+#else
+        constexpr bool grassOffered = true;
+#endif
+        if (!nativeRequired && grassOffered && ImGui::BeginTabItem("Grass")) {
             DrawGrassSettings();
             ImGui::EndTabItem();
         }

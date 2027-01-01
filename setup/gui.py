@@ -1,4 +1,4 @@
-"""The window of Majora's Mask 3D Recompiled PS5 Setup."""
+"""The window of the PS5 Setup."""
 import sys, urllib.request
 from pathlib import Path
 from PyQt6.QtCore import QThread, QUrl, pyqtSignal
@@ -6,6 +6,7 @@ from PyQt6.QtGui import QDesktopServices, QIcon
 from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                              QProgressBar, QPushButton, QVBoxLayout, QWidget)
 import core, download
+from game import GAME
 
 STYLE = """
 QWidget { background: #171226; color: #ece8f5; font-size: 14px; }
@@ -38,18 +39,18 @@ class Work(QThread):
 class Setup(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Majora's Mask 3D Recompiled PS5 Setup"); self.resize(720, 720); self.setStyleSheet(STYLE)
+        self.setWindowTitle(GAME["NAME"] + " PS5 Setup"); self.resize(720, 720); self.setStyleSheet(STYLE)
         self.work = None
         box = QVBoxLayout(self); box.setSpacing(10); box.setContentsMargins(20, 20, 20, 20)
         def text(t):
             label = QLabel(t); label.setWordWrap(True); box.addWidget(label)
-        text("<b style='font-size:20px'>Majora's Mask 3D Recompiled PS5 Setup</b><br>Sends your own game files to your PS5. "
+        text(f"<b style='font-size:20px'>{GAME['NAME']} PS5 Setup</b><br>Sends your own game files to your PS5. "
              "No game files are included.")
         text("<b>1. Get the official TriAevum</b><br>Downloaded from TriAevum's own release page, with the parts other "
-             "authors allowed it to include. Extract it, run TriAevumForge, choose your own European Majora's Mask 3D "
-             "dump (CTR-P-AJRP) and let it prepare the game.")
+             "authors allowed it to include. Extract it, run TriAevumForge, choose your own " + GAME["DUMP"] +
+             " and let it prepare the game." + GAME["EXTRA"])
         row = QHBoxLayout(); box.addLayout(row)
-        self.get = QPushButton("Download TriAevum for Windows (568 MB)"); self.get.clicked.connect(self.download)
+        self.get = QPushButton(f"Download TriAevum for Windows ({GAME['PACKAGE'][1] // 1000000} MB)"); self.get.clicked.connect(self.download)
         page = QPushButton("Open its release page"); page.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(core.RELEASE_PAGE)))
         row.addWidget(self.get, 2); row.addWidget(page, 1)
         text("<b>2. Choose the prepared folder</b><br>The folder that holds TriAevumForge. It is only read.")
@@ -70,7 +71,7 @@ class Setup(QWidget):
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); box.addWidget(self.log, 1)
 
     def browse(self):
-        folder = QFileDialog.getExistingDirectory(self, "The prepared Moonfall Curse folder")
+        folder = QFileDialog.getExistingDirectory(self, f"The prepared {GAME['TITLE']} folder")
         if folder: self.folder.setText(folder)
 
     def start(self, action, done):
