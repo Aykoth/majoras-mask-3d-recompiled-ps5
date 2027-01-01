@@ -1,0 +1,2064 @@
+diff --git a/CMake/oot3d/game.cmake b/CMake/oot3d/game.cmake
+index af125ef4..78f81ab2 100644
+--- a/CMake/oot3d/game.cmake
++++ b/CMake/oot3d/game.cmake
+@@ -797,7 +797,8 @@ if (TARGET oot3d_native_a32_aot OR TARGET oot3d_native_whole_aot OR
+     if (OOT3D_DIRECT_AOT_PLUGIN)
+         # macOS resolves the title module at run time through dlopen only; the
+         # stub dylib would need an install name and rpath to link against.
+-        if (NOT APPLE)
++        # The PS5 links the translated title itself statically.
++        if (NOT APPLE AND NOT TRIAEVUM_PS5)
+             target_link_libraries(oot3d_native_game PRIVATE
+                 triaevum_title_aot_stub)
+         endif()
+diff --git a/runtime/three_ds_recomp/CMakeLists.txt b/runtime/three_ds_recomp/CMakeLists.txt
+index 4bf62855..45da8097 100644
+--- a/runtime/three_ds_recomp/CMakeLists.txt
++++ b/runtime/three_ds_recomp/CMakeLists.txt
+@@ -297,6 +297,7 @@ if(THREE_DS_RECOMP_ENABLE_VULKAN)
+ 				COMMAND ${CMAKE_COMMAND}
+ 					-DNRI_SOURCE_DIR=<SOURCE_DIR>
+ 					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/nri_destroy_lifetime.cmake
++				${THREE_DS_RECOMP_NRI_EXTRA_PATCH_COMMAND}
+ 			)
+ 		endif()
+ 		if(ANDROID AND CMAKE_HOST_WIN32 AND THREE_DS_RECOMP_ENABLE_NRI_NIS)
+diff --git a/runtime/three_ds_recomp/include/fast/renderer3ds/nri_pica_pipeline_bridge.h b/runtime/three_ds_recomp/include/fast/renderer3ds/nri_pica_pipeline_bridge.h
+index 642c9bc7..4e997932 100644
+--- a/runtime/three_ds_recomp/include/fast/renderer3ds/nri_pica_pipeline_bridge.h
++++ b/runtime/three_ds_recomp/include/fast/renderer3ds/nri_pica_pipeline_bridge.h
+@@ -105,6 +105,8 @@ struct NriPicaTextureBindingDesc {
+     VkSamplerMipmapMode MipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+     VkSamplerAddressMode AddressU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+     VkSamplerAddressMode AddressV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
++    // Used with CLAMP_TO_BORDER: transparent, opaque black or opaque white.
++    VkBorderColor Border = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+     float MipBias = 0.0F;
+     float MinLod = 0.0F;
+     float MaxLod = 0.0F;
+diff --git a/runtime/three_ds_recomp/include/fast/renderer3ds/pica_draw_coverage.h b/runtime/three_ds_recomp/include/fast/renderer3ds/pica_draw_coverage.h
+index 100c82d2..a9132762 100644
+--- a/runtime/three_ds_recomp/include/fast/renderer3ds/pica_draw_coverage.h
++++ b/runtime/three_ds_recomp/include/fast/renderer3ds/pica_draw_coverage.h
+@@ -22,7 +22,7 @@ namespace Fast::Renderer3ds {
+ [[nodiscard]] inline bool PicaDrawGeometryCoversViewport(
+     const PicaDrawView& draw, uint32_t booleanUniforms,
+     std::span<const uint8_t> floatUniforms,
+-    uint32_t maximumVertices = 16U) noexcept {
++    uint32_t maximumVertices = 16U, float edgeTolerance = 1.0e-3F) noexcept {
+     using namespace VertexGeometry;
+     const auto& hooks = draw.TemporalVertexProgram.Hooks;
+     const auto* transform = hooks.TransformProgram();
+@@ -132,7 +132,7 @@ namespace Fast::Renderer3ds {
+             maximum[axis] = std::max(maximum[axis], static_cast<float>(ndc[axis]));
+         }
+     }
+-    constexpr float kEdge = 1.0F - 1.0e-3F;
++    const float kEdge = 1.0F - edgeTolerance;
+     return minimum[0] <= -kEdge && maximum[0] >= kEdge &&
+            minimum[1] <= -kEdge && maximum[1] >= kEdge;
+ }
+diff --git a/runtime/three_ds_recomp/include/fast/renderer3ds/pica_native_state.h b/runtime/three_ds_recomp/include/fast/renderer3ds/pica_native_state.h
+index 3f96f2e8..78efa7f6 100644
+--- a/runtime/three_ds_recomp/include/fast/renderer3ds/pica_native_state.h
++++ b/runtime/three_ds_recomp/include/fast/renderer3ds/pica_native_state.h
+@@ -73,6 +73,9 @@ enum class NativeTextureWrap : uint8_t {
+     ClampToEdge,
+     Repeat,
+     MirroredRepeat,
++    ClampToTransparentBorder,
++    ClampToBlackBorder,
++    ClampToWhiteBorder,
+ };
+ 
+ struct NativeSamplerState {
+diff --git a/runtime/three_ds_recomp/src/CMakeLists.txt b/runtime/three_ds_recomp/src/CMakeLists.txt
+index 59cfdda9..87d67a12 100644
+--- a/runtime/three_ds_recomp/src/CMakeLists.txt
++++ b/runtime/three_ds_recomp/src/CMakeLists.txt
+@@ -319,6 +319,9 @@ else()
+     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT GLEW_FOUND)
+         set(three_ds_recomp_opengl OFF)
+     endif()
++    if(TRIAEVUM_PS5) # Vulkan only
++        set(three_ds_recomp_opengl OFF)
++    endif()
+     target_compile_definitions(three_ds_recomp_runtime PRIVATE
+         $<$<BOOL:${three_ds_recomp_opengl}>:ENABLE_OPENGL>
+         $<$<CONFIG:Debug>:_DEBUG>
+diff --git a/runtime/three_ds_recomp/src/fast/Fast3dGui.cpp b/runtime/three_ds_recomp/src/fast/Fast3dGui.cpp
+index 764e360b..89f8e645 100644
+--- a/runtime/three_ds_recomp/src/fast/Fast3dGui.cpp
++++ b/runtime/three_ds_recomp/src/fast/Fast3dGui.cpp
+@@ -36,6 +36,9 @@
+ #include <SDL2/SDL_syswm.h>
+ #endif
+ #include <SDL2/SDL_video.h>
++#ifdef __PROSPERO__
++#include <imgui_impl_sdl2.h>
++#endif
+ #endif
+ #include "fast/backends/sdl_text_input_policy.h"
+ 
+@@ -656,6 +659,15 @@ void Fast3dGui::ImGuiWMNewFrame() {
+         case WindowBackend::FAST3D_SDL_METAL:
+ #ifdef ENABLE_OOT3D_VULKAN
+         case WindowBackend::FAST3D_SDL_OOT3D_VULKAN:
++#endif
++#if defined(__PROSPERO__) && defined(ENABLE_OOT3D_VULKAN)
++            // No mouse on the console: the pad moves inside the settings
++            // window (L3+R3) while it is open. The game's input is already
++            // withheld then.
++            if (const auto settings = GetGuiWindow(Oot3dGraphicsWindowName()); settings != nullptr && settings->IsVisible())
++                ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
++            else
++                ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+ #endif
+             ImGui_ImplSDL2_NewFrame();
+ #ifdef ENABLE_OOT3D_VULKAN
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_opengl.cpp b/runtime/three_ds_recomp/src/fast/backends/gfx_opengl.cpp
+index 1c660cb2..29ace546 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_opengl.cpp
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_opengl.cpp
+@@ -795,6 +795,10 @@ static GLint gfx_native_wrap_to_opengl(GfxNativeTextureWrap wrap) {
+             return GL_REPEAT;
+         case GfxNativeTextureWrap::MirroredRepeat:
+             return GL_MIRRORED_REPEAT;
++        case GfxNativeTextureWrap::ClampToTransparentBorder:
++        case GfxNativeTextureWrap::ClampToBlackBorder:
++        case GfxNativeTextureWrap::ClampToWhiteBorder:
++            return GL_CLAMP_TO_EDGE;
+     }
+     return GL_REPEAT;
+ }
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_opengl_pica.cpp b/runtime/three_ds_recomp/src/fast/backends/gfx_opengl_pica.cpp
+index 2aad0df8..146d0184 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_opengl_pica.cpp
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_opengl_pica.cpp
+@@ -329,7 +329,7 @@ GLenum ToPicaGlVertexType(GfxNativePicaVertexFormat format) {
+ }
+ 
+ GLenum ToPicaGlWrap(uint8_t wrap) {
+-    switch (wrap) {
++    switch (wrap & 7U) {
+         case 0U: return GL_CLAMP_TO_EDGE;
+         case 2U:
+         case 6U:
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_sdl2.cpp b/runtime/three_ds_recomp/src/fast/backends/gfx_sdl2.cpp
+index 19ffeb7b..3f754f6e 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_sdl2.cpp
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_sdl2.cpp
+@@ -1,4 +1,4 @@
+-#if defined(ENABLE_OPENGL) || defined(__APPLE__)
++#if defined(ENABLE_OPENGL) || defined(__APPLE__) || defined(__PROSPERO__)
+ 
+ #include <algorithm>
+ #include <stdio.h>
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_device.cpp b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_device.cpp
+index 3b36f80d..837d450c 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_device.cpp
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_device.cpp
+@@ -1,6 +1,9 @@
+ // Vulkan backend: instance, devices, pipeline cache, the presentation worker, command submission
+ // and the swapchain.
+ #ifdef ENABLE_OOT3D_VULKAN
++#if defined(__PROSPERO__)
++#include "ps5_thread_watch.h"
++#endif
+ #include "gfx_vulkan_internal.h"
+ #include "gfx_vulkan_raster_stats.h"
+ #include "fast/renderer3ds/vulkan_commands.h"
+@@ -897,6 +900,9 @@ void GfxRenderingAPIVulkan::WaitForAllPresents() {
+ }
+ 
+ void GfxRenderingAPIVulkan::PresentWorkerMain() {
++#if defined(__PROSPERO__)
++    Ps5WatchThread("present");
++#endif
+     for (;;) {
+         PresentRequest request;
+         {
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_frame.cpp b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_frame.cpp
+index 50a8852e..9471c915 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_frame.cpp
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_frame.cpp
+@@ -2,6 +2,7 @@
+ #ifdef ENABLE_OOT3D_VULKAN
+ #include "gfx_vulkan_internal.h"
+ #include "fast/extension/grass_stage_profile.h"
++#include "fast/extension/ps5_grass_trial.h"
+ #include "fast/renderer3ds/pica_fragment_balance.h"
+ #include "fast/renderer3ds/pica_surface_debug.h"
+ #include "fast/renderer3ds/pica_surface_emission.h"
+@@ -10,6 +11,10 @@
+ #include <cstdio>
+ #include <cstdlib>
+ 
++#if defined(__PROSPERO__)
++extern "C" volatile unsigned gPs5FramesBegun; // ps5_start.cpp
++#endif
++
+ namespace Fast {
+ 
+ bool GfxRenderingAPIVulkan::ApplyPresentationSettings(const Extension::TitlePresentationSettingsView& requestedSettings,
+@@ -900,6 +905,9 @@ void GfxRenderingAPIVulkan::StartFrame() {
+     mBreadcrumbs.SetFrame(mFrameCounter);
+     mBreadcrumbs.Record(mCommandBuffers[mCurrentFrame], "frame_begin");
+     Extension::BeginGrassStageFrame(mFrameCounter);
++#if defined(__PROSPERO__)
++    gPs5FramesBegun = static_cast<unsigned>(mFrameCounter);
++#endif
+     mSurfaceCalibrationTrace.BeginFrame(mFrameCounter);
+     mDrawCallCountThisFrame = 0;
+     mRenderPassActive = false;
+@@ -948,11 +956,19 @@ void GfxRenderingAPIVulkan::StartFrame() {
+             mDiagnostics.SetGpuTimings(mFrameCounter - kFramesInFlight, *timings);
+         if (Extension::GrassStageProfileEnabled()) {
+             const auto measured = timings.value_or(Oot3dVulkanGpuTimings{});
++#if defined(__PROSPERO__)
++            // One line per phase: a line per frame would cost more than the grass.
++            static Extension::Ps5GrassTrialLog trialLog;
++            trialLog.Add(measured.FrameMilliseconds.value_or(-1), measured.GrassMilliseconds.value_or(-1),
++                         measured.GrassShadowsMilliseconds.value_or(-1),
++                         Extension::GrassStageFrames[(mFrameCounter - kFramesInFlight) % 8]);
++#else
+             Extension::ReportGrassStageFrame(
+                 mFrameCounter - kFramesInFlight, measured.GrassMilliseconds.value_or(-1),
+                 measured.GrassCompactionMilliseconds.value_or(-1), measured.GrassBladesMilliseconds.value_or(-1),
+                 measured.GrassShadowsMilliseconds.value_or(-1), measured.GrassLightingMilliseconds.value_or(-1),
+                 measured.GrassCardsMilliseconds.value_or(-1));
++#endif
+         }
+     }
+     mViewport = { 0.0f, 0.0f, static_cast<float>(mSwapchainExtent.width),
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_internal.h b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_internal.h
+index 7f01d0d1..f80a78d6 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_internal.h
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_internal.h
+@@ -215,10 +215,27 @@ VkSamplerAddressMode ToVulkanAddressMode(GfxNativeTextureWrap wrap) {
+             return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+         case GfxNativeTextureWrap::Repeat:
+             return VK_SAMPLER_ADDRESS_MODE_REPEAT;
++        case GfxNativeTextureWrap::ClampToTransparentBorder:
++        case GfxNativeTextureWrap::ClampToBlackBorder:
++        case GfxNativeTextureWrap::ClampToWhiteBorder:
++            return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+     }
+     return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+ }
+ 
++// The border colour of a sampler; the first axis that has one decides.
++VkBorderColor ToVulkanBorderColor(GfxNativeTextureWrap s, GfxNativeTextureWrap t) {
++    for (const auto wrap : {s, t}) {
++        if (wrap == GfxNativeTextureWrap::ClampToTransparentBorder)
++            return VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
++        if (wrap == GfxNativeTextureWrap::ClampToBlackBorder)
++            return VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
++        if (wrap == GfxNativeTextureWrap::ClampToWhiteBorder)
++            return VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
++    }
++    return VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
++}
++
+ bool SameSamplerState(const GfxNativeSamplerState& left,
+                       const GfxNativeSamplerState& right) {
+     return left.MinFilter == right.MinFilter && left.MagFilter == right.MagFilter &&
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_draw.cpp b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_draw.cpp
+index 99ea72ef..59b23ab0 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_draw.cpp
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_draw.cpp
+@@ -1,3 +1,4 @@
++#include <set>
+ // Native PICA on Vulkan: draw submission, composition anchors, interactive grass and shadow maps.
+ #ifdef ENABLE_OOT3D_VULKAN
+ #include "fast/renderer3ds/title_shader_preparation.h"
+@@ -3063,6 +3064,17 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
+             draw.ViewportX <= 0.0F && draw.ViewportY <= 0.0F &&
+             viewportRight >= static_cast<float>(draw.FramebufferWidth) &&
+             viewportBottom >= static_cast<float>(draw.FramebufferHeight);
++        // An extended interface frame (Moonfall) is only set on draws whose
++        // viewport is the title's whole screen, but that screen is 480 of the
++        // 512 pixels of its colour buffer, so the comparison above never
++        // holds. A wash or a redraw of the frame drawn as interface would then
++        // shrink to the frame's centre and leave its edges uncovered. Pictures
++        // of the title's own keep their interface placement.
++        if (draw.UiFrameExtensionY > 1.0F &&
++            std::all_of(draw.Textures.begin(), draw.Textures.end(),
++                        [](const auto& texture) { return !texture.CopyReferences.empty(); })) {
++            frameContent.CoversWholeTarget = true;
++        }
+         const bool wholeTargetUi =
+             draw.CompositionDomain == Renderer3ds::PicaCompositionDomain::Ui &&
+             frameContent.CoversWholeTarget &&
+@@ -3095,7 +3107,63 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
+                     Renderer3ds::PicaDrawGeometryCoversViewport(
+                         draw, booleanUniforms,
+                         draw.VertexUniformBytes.subspan(
+-                            Extension::kPicaPackedVertexFloatOffset));
++                            Extension::kPicaPackedVertexFloatOffset),
++                        // A title with an extended interface frame (Moonfall)
++                        // places its transition picture up to two native
++                        // pixels off the screen's edges.
++                        16U, draw.UiFrameExtensionY > 1.0F ? 0.02F : 1.0e-3F);
++            }
++            // Such a title's covering picture that is blended over the scene
++            // is a transition, not a movie frame: no black bars around it.
++            if (draw.UiFrameExtensionY > 1.0F &&
++                !Renderer3ds::PicaBlendReplacesDestination(draw.Blend)) {
++                frameContent.SamplesOnlyAlphaFreeTextures = false;
++            }
++        }
++        // TRIAEVUM_COVER_TRACE=1: each kind of small interface draw, once.
++        static const bool traceCover = std::getenv("TRIAEVUM_COVER_TRACE") != nullptr;
++        if (traceCover && draw.VertexCount <= 64U &&
++            draw.CompositionDomain != Renderer3ds::PicaCompositionDomain::Scene) {
++            static std::set<std::array<uint64_t, 4>> seen;
++            const auto packed = [](float a, float b) {
++                return (uint64_t{static_cast<uint16_t>(static_cast<int>(a))} << 16U) |
++                       static_cast<uint16_t>(static_cast<int>(b));
++            };
++            const std::array<uint64_t, 4> key{
++                draw.VertexShaderKey, draw.FragmentShaderKey,
++                packed(draw.ViewportWidth, draw.ViewportHeight) << 32U | packed(draw.ViewportX, draw.ViewportY),
++                uint64_t{draw.VertexCount} << 8U | static_cast<uint64_t>(draw.CompositionDomain) << 4U |
++                    (wholeTargetUi ? 2U : 0U) | (frameContent.GeometryCoversViewport ? 1U : 0U)};
++            if (seen.size() < 3000U && seen.insert(key).second) {
++                std::fprintf(stderr,
++                             "TRIAEVUM_COVER frame=%llu domain=%d whole=%d covers=%d vertices=%u viewport=%.0f,%.0f,%.0f,%.0f target=%ux%u textures=%zu copies=%d tex=%ux%u format=%d blend=%d extension=%.3f vs=%llx transform=%d scene=%d\n",
++                             static_cast<unsigned long long>(mFrameCounter),
++                             static_cast<int>(draw.CompositionDomain), wholeTargetUi ? 1 : 0,
++                             frameContent.GeometryCoversViewport ? 1 : 0, draw.VertexCount, draw.ViewportX,
++                             draw.ViewportY, draw.ViewportWidth, draw.ViewportHeight, draw.FramebufferWidth,
++                             draw.FramebufferHeight, draw.Textures.size(),
++                             !draw.Textures.empty() && !draw.Textures.front().CopyReferences.empty() ? 1 : 0,
++                             draw.Textures.empty() ? 0U : static_cast<unsigned>(draw.Textures.front().Width),
++                             draw.Textures.empty() ? 0U : static_cast<unsigned>(draw.Textures.front().Height),
++                             draw.Textures.empty() ? -1 : static_cast<int>(draw.Textures.front().NativeFormat),
++                             draw.Blend.Enabled ? 1 : 0, draw.UiFrameExtensionY,
++                             static_cast<unsigned long long>(draw.VertexShaderKey),
++                             draw.TemporalVertexProgram.Hooks.TransformProgram() != nullptr ? 1 : 0,
++                             mPicaSceneFrame.HasSceneDrawOnColorTarget(draw.FramebufferColorPhysicalAddress) ? 1 : 0);
++                // A full-screen wash that is not proven to cover: its corners.
++                if (wholeTargetUi && !frameContent.GeometryCoversViewport && draw.VertexCount <= 6U) {
++                    for (const auto& binding : draw.VertexBindings) {
++                        std::fprintf(stderr, "TRIAEVUM_COVER_VERTICES stride=%u",
++                                     static_cast<unsigned>(binding.ByteStride));
++                        const size_t bytes = std::min<size_t>(binding.Bytes.size(), 96U) & ~size_t{3U};
++                        for (size_t at = 0; at < bytes; at += 4U) {
++                            float value = 0.0F;
++                            std::memcpy(&value, binding.Bytes.data() + at, sizeof(value));
++                            std::fprintf(stderr, " %.3g", static_cast<double>(value));
++                        }
++                        std::fputc('\n', stderr);
++                    }
++                }
+             }
+         }
+         const auto frameContentResolution =
+@@ -3341,6 +3409,14 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
+                 destination.MipmapMode = ToNativePicaVkMipmapMode(sampler.SamplerState.MinFilter);
+                 destination.AddressU = ToNativePicaVkAddressMode(sampler.SamplerState.WrapS);
+                 destination.AddressV = ToNativePicaVkAddressMode(sampler.SamplerState.WrapT);
++                for (const auto wrap : {sampler.SamplerState.WrapT, sampler.SamplerState.WrapS}) {
++                    if (wrap == GfxNativeTextureWrap::ClampToTransparentBorder)
++                        destination.Border = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
++                    else if (wrap == GfxNativeTextureWrap::ClampToBlackBorder)
++                        destination.Border = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
++                    else if (wrap == GfxNativeTextureWrap::ClampToWhiteBorder)
++                        destination.Border = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
++                }
+                 destination.MipBias = sampler.SamplerState.LodBias;
+                 const uint32_t highestMip = texture.UploadedMipLevels > 0U ? texture.UploadedMipLevels - 1U : 0U;
+                 destination.MaxLod = static_cast<float>(std::min(sampler.SamplerState.MaxMipLevel, highestMip));
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_internal.h b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_internal.h
+index 0b47c557..82c6b432 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_internal.h
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_internal.h
+@@ -253,24 +253,21 @@ VkFormat ToNativeVkVertexFormat(GfxNativePicaVertexFormat format,
+ }
+ 
+ GfxNativeTextureWrap DecodeNativePicaWrap(uint8_t wrap) {
+-    switch (wrap) {
+-        case 0:
+-            return GfxNativeTextureWrap::ClampToEdge;
++    switch (wrap & 7U) {
++        case 1:  // border; the draw state put its colour in the high bits
++            return (wrap >> 4U) == 2U   ? GfxNativeTextureWrap::ClampToWhiteBorder
++                   : (wrap >> 4U) == 1U ? GfxNativeTextureWrap::ClampToBlackBorder
++                                        : GfxNativeTextureWrap::ClampToTransparentBorder;
+         case 2:
+         case 6:
+         case 7:
+             return GfxNativeTextureWrap::Repeat;
+         case 3:
+             return GfxNativeTextureWrap::MirroredRepeat;
+-        case 1:
+-            throw std::runtime_error(
+-                "native PICA clamp-to-border requires border color state");
+-        case 4:
+-        case 5:
+-            throw std::runtime_error(
+-                "native PICA asymmetric wrap mode is unsupported");
+         default:
+-            throw std::runtime_error("invalid native PICA texture wrap mode");
++            // Clamp to edge, and the hardware's two one-sided clamps (4, 5),
++            // which have no equivalent: a texture edge must not end the game.
++            return GfxNativeTextureWrap::ClampToEdge;
+     }
+ }
+ 
+@@ -320,6 +317,10 @@ VkSamplerAddressMode ToNativePicaVkAddressMode(
+             return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+         case GfxNativeTextureWrap::Repeat:
+             return VK_SAMPLER_ADDRESS_MODE_REPEAT;
++        case GfxNativeTextureWrap::ClampToTransparentBorder:
++        case GfxNativeTextureWrap::ClampToBlackBorder:
++        case GfxNativeTextureWrap::ClampToWhiteBorder:
++            return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+     }
+     return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+ }
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_texture_copy.cpp b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_texture_copy.cpp
+index ae5b3d65..eee788c5 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_texture_copy.cpp
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_pica_texture_copy.cpp
+@@ -582,7 +582,9 @@ VkSampler GfxRenderingAPIVulkan::AcquireSharedGpuCopySampler(const TextureRecord
+     key.MipmapMode = static_cast<uint32_t>(info.mipmapMode);
+     key.AddressU = static_cast<uint32_t>(info.addressModeU);
+     key.AddressV = static_cast<uint32_t>(info.addressModeV);
+-    key.AddressW = static_cast<uint32_t>(info.addressModeW);
++    // The third axis is never sampled: its key also tells border colours apart.
++    key.AddressW = static_cast<uint32_t>(info.addressModeW) |
++                   static_cast<uint32_t>(info.borderColor) << 8U;
+     key.MipLodBiasBits = bits(info.mipLodBias);
+     key.MinLodBits = bits(info.minLod);
+     key.MaxLodBits = bits(info.maxLod);
+diff --git a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_resources.cpp b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_resources.cpp
+index 9384b49f..0d21142b 100644
+--- a/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_resources.cpp
++++ b/runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_resources.cpp
+@@ -742,6 +742,7 @@ VkSamplerCreateInfo GfxRenderingAPIVulkan::BuildTextureSamplerInfo(
+     samplerInfo.addressModeU = ToVulkanAddressMode(texture.SamplerState.WrapS);
+     samplerInfo.addressModeV = ToVulkanAddressMode(texture.SamplerState.WrapT);
+     samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
++    samplerInfo.borderColor = ToVulkanBorderColor(texture.SamplerState.WrapS, texture.SamplerState.WrapT);
+     samplerInfo.mipLodBias = texture.SamplerState.LodBias;
+     const uint32_t highestUploadedMip = texture.UploadedMipLevels > 0
+                                             ? texture.UploadedMipLevels - 1
+diff --git a/runtime/three_ds_recomp/src/fast/extension/azahar_texture_pack.cpp b/runtime/three_ds_recomp/src/fast/extension/azahar_texture_pack.cpp
+index dc8b7c77..d0719ff1 100644
+--- a/runtime/three_ds_recomp/src/fast/extension/azahar_texture_pack.cpp
++++ b/runtime/three_ds_recomp/src/fast/extension/azahar_texture_pack.cpp
+@@ -1,3 +1,6 @@
++#if defined(__PROSPERO__)
++#include "ps5_thread_watch.h"
++#endif
+ #include "oot3d/renderer/azahar_texture_pack.h"
+ #include "fast/extension/portable_path_setting.h"
+ #include "fast/renderer/content_hash.h"
+@@ -1156,6 +1159,9 @@ class AzaharTexturePackRuntime::Impl {
+         mIdle.notify_all();
+     }
+     void WorkerMain() {
++#if defined(__PROSPERO__)
++    Ps5WatchThread("texture-pack");
++#endif
+         for (;;) {
+             LoadJob load;
+             DumpJob dump;
+diff --git a/runtime/three_ds_recomp/src/fast/extension/graphics_settings_lighting_panel.cpp b/runtime/three_ds_recomp/src/fast/extension/graphics_settings_lighting_panel.cpp
+index f05bc474..a0a4d0da 100644
+--- a/runtime/three_ds_recomp/src/fast/extension/graphics_settings_lighting_panel.cpp
++++ b/runtime/three_ds_recomp/src/fast/extension/graphics_settings_lighting_panel.cpp
+@@ -140,7 +140,14 @@ bool GraphicsSettingsPanel::DrawAmbientOcclusionSettings(GraphicsSettings& setti
+                          capabilities.Has(GraphicsCapability::SampledDepth) &&
+                          capabilities.Has(GraphicsCapability::NormalGuide) &&
+                          capabilities.Has(GraphicsCapability::ValidViewMetadata);
++#ifdef __PROSPERO__
++    // The PS5 port is distributed without the iMMERSE module; a saved MXAO choice renders Off and shows as Off.
++    const char* const aoModes[] = {"Off", "Multiscale GTAO", "FidelityFX CACAO"};
++    if (settings.Effects.AmbientOcclusion == AmbientOcclusionMode::Mxao)
++        settings.Effects.AmbientOcclusion = AmbientOcclusionMode::Off;
++#else
+     const char* const aoModes[] = {"Off", "Multiscale GTAO", "FidelityFX CACAO", "iMMERSE MXAO"};
++#endif
+     changed |= SettingsUi::ValidatedCombo<AmbientOcclusionMode>(
+         "Ambient occlusion", settings, capabilities, aoModes,
+         [](auto& value, auto mode) { value.Effects.AmbientOcclusion = mode; },
+@@ -217,8 +224,10 @@ bool GraphicsSettingsPanel::DrawAmbientOcclusionSettings(GraphicsSettings& setti
+     }
+     if (!capabilities.Has(GraphicsCapability::FidelityFxCacao))
+         ImGui::TextWrapped("CACAO unavailable: %s", capabilities.Get(GraphicsCapability::FidelityFxCacao).Reason.c_str());
++#ifndef __PROSPERO__
+     if (!capabilities.Has(GraphicsCapability::ImmerseMxao))
+         ImGui::TextWrapped("MXAO unavailable: %s", capabilities.Get(GraphicsCapability::ImmerseMxao).Reason.c_str());
++#endif
+     DrawMxaoCredits();
+     return changed;
+ }
+diff --git a/runtime/three_ds_recomp/src/fast/extension/graphics_settings_runtime.cpp b/runtime/three_ds_recomp/src/fast/extension/graphics_settings_runtime.cpp
+index 231548c2..7badf411 100644
+--- a/runtime/three_ds_recomp/src/fast/extension/graphics_settings_runtime.cpp
++++ b/runtime/three_ds_recomp/src/fast/extension/graphics_settings_runtime.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "fast/extension/graphics_settings_persistence.h"
+ #include "fast/extension/title_grass_rules_file.h"
++#include "fast/extension/ps5_grass_trial.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -454,6 +455,9 @@ VersionedGraphicsSettings GraphicsSettingsRuntime::SnapshotForRendering() const
+     std::scoped_lock lock(mMutex);
+     VersionedGraphicsSettings result{mService.Current(), mRevision};
+     mNativePresentation.Apply(result.Value);
++#if defined(__PROSPERO__)
++    ApplyPs5GrassTrial(result.Value, result.Revision);
++#endif
+     if (!UsesFullSceneLighting(result.Value.Effects.SurfaceLighting)) {
+         result.Value.Effects.DirectionalShadows.Mode = DirectionalShadowMode::Off;
+         result.Value.Effects.PointShadows.Mode = PointShadowMode::Off;
+diff --git a/runtime/three_ds_recomp/src/fast/extension/grass_async_placement_builder.cpp b/runtime/three_ds_recomp/src/fast/extension/grass_async_placement_builder.cpp
+index 139ef5a2..95ec3e5d 100644
+--- a/runtime/three_ds_recomp/src/fast/extension/grass_async_placement_builder.cpp
++++ b/runtime/three_ds_recomp/src/fast/extension/grass_async_placement_builder.cpp
+@@ -1,3 +1,6 @@
++#if defined(__PROSPERO__)
++#include "ps5_thread_watch.h"
++#endif
+ #include "fast/extension/grass_async_placement_builder.h"
+ #include "fast/extension/grass_overlay_mask.h"
+ #include "fast/extension/grass_persistent_placement_cache.h"
+@@ -254,6 +257,9 @@ struct GrassAsyncPlacementBuilder::Impl {
+     }
+ 
+     void WorkerMain() {
++#if defined(__PROSPERO__)
++    Ps5WatchThread("grass-placement");
++#endif
+         for (;;) {
+             Job job;
+             {
+@@ -321,7 +327,11 @@ struct GrassAsyncPlacementBuilder::Impl {
+             } catch (...) { failed = true; }
+             const double elapsed =
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+-            static const bool diagnoseDisk = std::getenv("OOT3D_GRASS_DIAGNOSTICS") != nullptr;
++            static const bool diagnoseDisk = std::getenv("OOT3D_GRASS_DIAGNOSTICS") != nullptr
++#ifdef __PROSPERO__
++                || std::getenv("TRIAEVUM_GRASS_PROFILE") != nullptr
++#endif
++                ;
+             if (diagnoseDisk && diskEnabled) {
+                 const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+                 const auto& timing = GrassLastPlacementDiskLoadTiming();
+diff --git a/runtime/three_ds_recomp/src/fast/extension/grass_persistent_placement_cache.cpp b/runtime/three_ds_recomp/src/fast/extension/grass_persistent_placement_cache.cpp
+index d56f8e24..7e2a35c6 100644
+--- a/runtime/three_ds_recomp/src/fast/extension/grass_persistent_placement_cache.cpp
++++ b/runtime/three_ds_recomp/src/fast/extension/grass_persistent_placement_cache.cpp
+@@ -7,6 +7,10 @@
+ #else
+ #include <unistd.h>
+ #endif
++#ifdef __PROSPERO__
++#include <cerrno>
++#include <fcntl.h>
++#endif
+ #include <bit>
+ #include <chrono>
+ #include <cmath>
+@@ -64,6 +68,39 @@ struct Header {
+ };
+ // Large sequential reads straight into the destination: a stream buffer
+ // costs about as much as the disk cache read itself for these sizes.
++#ifdef __PROSPERO__
++// The console's C library turns an unbuffered fread into one system call per
++// byte (a 330 MB placement took 13 minutes), so read the descriptor directly.
++class UnbufferedFile {
++  public:
++    explicit UnbufferedFile(const std::filesystem::path& path) : mFile(::open(path.c_str(), O_RDONLY)) {
++        mGood = mFile >= 0;
++    }
++    ~UnbufferedFile() {
++        if (mFile >= 0)
++            ::close(mFile);
++    }
++    UnbufferedFile(const UnbufferedFile&) = delete;
++    UnbufferedFile& operator=(const UnbufferedFile&) = delete;
++    void Read(void* data, size_t count) {
++        auto* target = static_cast<uint8_t*>(data);
++        while (mGood && count != 0U) {
++            const auto got = ::read(mFile, target, count);
++            if (got > 0) {
++                target += got;
++                count -= size_t(got);
++            } else if (got == 0 || errno != EINTR) {
++                mGood = false;
++            }
++        }
++    }
++    [[nodiscard]] bool Good() const noexcept { return mGood; }
++
++  private:
++    int mFile = -1;
++    bool mGood = false;
++};
++#else
+ class UnbufferedFile {
+   public:
+     explicit UnbufferedFile(const std::filesystem::path& path) {
+@@ -92,6 +129,7 @@ class UnbufferedFile {
+     std::FILE* mFile = nullptr;
+     bool mGood = false;
+ };
++#endif
+ template <class P, class F> void Vectors(P& p, F f) {
+     f(p.Anchors);
+     f(p.CullingAnchors);
+diff --git a/runtime/three_ds_recomp/src/fast/renderer/preparation_host.cpp b/runtime/three_ds_recomp/src/fast/renderer/preparation_host.cpp
+index fca77c05..6cf0c648 100644
+--- a/runtime/three_ds_recomp/src/fast/renderer/preparation_host.cpp
++++ b/runtime/three_ds_recomp/src/fast/renderer/preparation_host.cpp
+@@ -113,6 +113,8 @@ uint64_t PeakWorkingSetBytes() {
+ bool LowerPreparationProcessPriority() {
+ #ifdef _WIN32
+     return SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) != 0;
++#elif defined(__PROSPERO__)
++    return false; // one process per title
+ #else
+     return nice(5) != -1;
+ #endif
+diff --git a/runtime/three_ds_recomp/src/fast/renderer/shaderc_compiler.cpp b/runtime/three_ds_recomp/src/fast/renderer/shaderc_compiler.cpp
+index 034f7029..5a8d809d 100644
+--- a/runtime/three_ds_recomp/src/fast/renderer/shaderc_compiler.cpp
++++ b/runtime/three_ds_recomp/src/fast/renderer/shaderc_compiler.cpp
+@@ -70,6 +70,11 @@ std::string Fingerprint(const std::filesystem::path& path) {
+     return out.str();
+ }
+ std::string IdentifyCompiler() {
++#if defined(__PROSPERO__)
++    // Linked into the title: no library file to fingerprint. Change the name
++    // when the pinned shaderc revision changes.
++    return "shaderc/vulkan1.1/performance/main/v1/ps5-static-1";
++#else
+     std::set<std::filesystem::path> paths;
+ #ifdef _WIN32
+     HMODULE owner = nullptr;
+@@ -119,6 +124,7 @@ std::string IdentifyCompiler() {
+     std::string contract = "shaderc/vulkan1.1/performance/main/v1";
+     for (const auto& fingerprint : fingerprints) contract += "/" + fingerprint;
+     return contract;
++#endif
+ }
+ }
+ 
+diff --git a/runtime/three_ds_recomp/src/fast/renderer3ds/nri_pica_pipeline_bridge.cpp b/runtime/three_ds_recomp/src/fast/renderer3ds/nri_pica_pipeline_bridge.cpp
+index 5215eaad..1491c9ee 100644
+--- a/runtime/three_ds_recomp/src/fast/renderer3ds/nri_pica_pipeline_bridge.cpp
++++ b/runtime/three_ds_recomp/src/fast/renderer3ds/nri_pica_pipeline_bridge.cpp
+@@ -196,6 +196,8 @@ nri::AddressMode ToNriAddressMode(VkSamplerAddressMode mode) {
+             return nri::AddressMode::CLAMP_TO_EDGE;
+         case VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT:
+             return nri::AddressMode::MIRRORED_REPEAT;
++        case VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER:
++            return nri::AddressMode::CLAMP_TO_BORDER;
+         default:
+             return nri::AddressMode::REPEAT;
+     }
+@@ -210,6 +212,7 @@ struct NriPicaSamplerKey {
+     VkSamplerMipmapMode MipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+     VkSamplerAddressMode AddressU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+     VkSamplerAddressMode AddressV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
++    VkBorderColor Border = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+     float MipBias = 0.0F;
+     float MinLod = 0.0F;
+     float MaxLod = 0.0F;
+@@ -1149,7 +1152,7 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
+             return false;
+         const NriPicaSamplerKey key{
+             source.MinFilter, source.MagFilter, source.MipmapMode,
+-            source.AddressU, source.AddressV, source.MipBias,
++            source.AddressU, source.AddressV, source.Border, source.MipBias,
+             source.MinLod, source.MaxLod, source.Integer, source.Anisotropy};
+         // Consecutive draws mostly repeat each slot's sampler. Equal keys are
+         // equivalent under the map's ordering, and map entries live until
+@@ -1179,6 +1182,10 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
+                 ToNriAddressMode(source.AddressV),
+                 nri::AddressMode::REPEAT};
+             samplerDesc.isInteger = source.Integer;
++            if (!source.Integer && source.Border == VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK)
++                samplerDesc.borderColor.f = {0.0F, 0.0F, 0.0F, 1.0F};
++            else if (!source.Integer && source.Border == VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE)
++                samplerDesc.borderColor.f = {1.0F, 1.0F, 1.0F, 1.0F};
+             if (core->CreateSampler(
+                     *mImpl->Interop->Device(),
+                     samplerDesc, sampler->second) !=
+diff --git a/runtime/three_ds_recomp/src/fast/renderer3ds/pica_preparation_queue.cpp b/runtime/three_ds_recomp/src/fast/renderer3ds/pica_preparation_queue.cpp
+index 8eeb00c2..ecd592f3 100644
+--- a/runtime/three_ds_recomp/src/fast/renderer3ds/pica_preparation_queue.cpp
++++ b/runtime/three_ds_recomp/src/fast/renderer3ds/pica_preparation_queue.cpp
+@@ -1,3 +1,6 @@
++#if defined(__PROSPERO__)
++#include "ps5_thread_watch.h"
++#endif
+ #include "fast/renderer3ds/pica_preparation_queue.h"
+ 
+ #include <algorithm>
+@@ -113,6 +116,9 @@ void LowerPicaPreparationThreadPriority() {
+ }
+ 
+ void PicaPreparationQueue::Worker() {
++#if defined(__PROSPERO__)
++    Ps5WatchThread("pipeline");
++#endif
+     LowerPicaPreparationThreadPriority();
+     for (;;) {
+         std::shared_ptr<PicaPreparationTask> task;
+diff --git a/runtime/three_ds_recomp/src/fast/renderer3ds/pipeline_cache_flusher.cpp b/runtime/three_ds_recomp/src/fast/renderer3ds/pipeline_cache_flusher.cpp
+index 8ca6f37f..7378c7ba 100644
+--- a/runtime/three_ds_recomp/src/fast/renderer3ds/pipeline_cache_flusher.cpp
++++ b/runtime/three_ds_recomp/src/fast/renderer3ds/pipeline_cache_flusher.cpp
+@@ -1,3 +1,6 @@
++#if defined(__PROSPERO__)
++#include "ps5_thread_watch.h"
++#endif
+ #include "fast/renderer3ds/pipeline_cache_flusher.h"
+ 
+ #include "fast/renderer/preparation_host.h"
+@@ -56,6 +59,9 @@ PipelineCacheFlusher::Statistics PipelineCacheFlusher::Stats() const {
+ }
+ 
+ void PipelineCacheFlusher::Worker() {
++#if defined(__PROSPERO__)
++    Ps5WatchThread("cache-flush");
++#endif
+     Renderer::LowerPreparationThreadPriority();
+     for (;;) {
+         uint64_t created = 0;
+diff --git a/runtime/three_ds_recomp/src/ship/Context.cpp b/runtime/three_ds_recomp/src/ship/Context.cpp
+index 0c3bbc2a..374bca94 100644
+--- a/runtime/three_ds_recomp/src/ship/Context.cpp
++++ b/runtime/three_ds_recomp/src/ship/Context.cpp
+@@ -584,7 +584,7 @@ std::string Context::GetAppDirectoryPath(const std::string& appName) {
+     }
+ #endif
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__PROSPERO__)
+     char* fpath = std::getenv("SHIP_HOME");
+     if (fpath != NULL) {
+         return std::string(fpath);
+diff --git a/runtime/three_ds_recomp/src/ship/resource/archive/FolderArchive.cpp b/runtime/three_ds_recomp/src/ship/resource/archive/FolderArchive.cpp
+index 4b984a66..853d211e 100644
+--- a/runtime/three_ds_recomp/src/ship/resource/archive/FolderArchive.cpp
++++ b/runtime/three_ds_recomp/src/ship/resource/archive/FolderArchive.cpp
+@@ -30,7 +30,12 @@ bool FolderArchive::Open() {
+ 
+     for (const auto& fileEntry : fileEntries) {
+         std::error_code ec;
++#if defined(__PROSPERO__)
++        // The console cannot resolve canonical paths; both paths here are absolute.
++        auto relativePath = std::filesystem::path(fileEntry).lexically_normal().lexically_relative(basePath);
++#else
+         auto relativePath = std::filesystem::relative(std::filesystem::path(fileEntry), basePath, ec);
++#endif
+         if (ec) {
+             relativePath = std::filesystem::path(fileEntry).lexically_relative(basePath);
+         }
+diff --git a/titles/mm3d/adapter/mm3d_button_overlay.h b/titles/mm3d/adapter/mm3d_button_overlay.h
+index 991928b4..96a4d66b 100644
+--- a/titles/mm3d/adapter/mm3d_button_overlay.h
++++ b/titles/mm3d/adapter/mm3d_button_overlay.h
+@@ -7,6 +7,7 @@
+ #include "../dekui/ocarina_prompt.h"
+ #include "../dekui/button_emission.h"
+ #include "../dekui/hud_buttons.h"
++#include "../dekui/menu_help.h"
+ #include "mm3d_touch_hud.h"
+ #include <set>
+ #include <tuple>
+@@ -325,7 +326,24 @@ private:
+         slot.X=std::clamp(slot.X,left,400.f+80.f/3.f-right);
+       slot.Width=0;slot.ChordMainAnchor=true;
+     }
++    // The full-page Items and Masks menus: every slot's label centred above it.
++    if(const auto& labels=slot_labels;labels.active && owner && LayoutNamed(m,*owner,"ItemIconSet2")) {
++      const int index=element==Mm3dTouchHudElement::ItemI?0:element==Mm3dTouchHudElement::ItemX?1:
++          element==Mm3dTouchHudElement::ItemY?2:element==Mm3dTouchHudElement::ItemII?3:-1;
++      if(index>=0) {
++        slot.X=labels.x+labels.spacing*float(index)+40.f/3.f;slot.Y=labels.y;slot.Width=0;
++        if(modifier!=NativeControlAction::Count)
++          if(const auto mod=NativeButtonOverlayGlyph(modifier,mPrompts,mControls))
++            slot.X+=(Menu::ButtonGlyphWidth(*mod,slot.Height)+.6f*slot.Height)*.5f;
++      }
++    }
+     slot.SuffixPlus=text.has_value();
++    if(text) {
++      // The help row's ZR is written as text, lower than the button art beside
++      // it (12 against 16 units). Its key takes the size of the other keys.
++      const float art=16.f*Mm3dDekui::MenuHelp::button_scale.load(),type=12.f*Mm3dDekui::MenuHelp::text_scale.load();
++      if(std::isfinite(art) && std::isfinite(type) && art>0 && type>0) {slot.Height=height*art/type;slot.Width=0;}
++    }
+     if(text) {slot.PlusX=*tx+*xx*(*text)[4]+*xy*cy+40.f/3.f;slot.PlusY=*ty+*yx*(*text)[4]+*yy*cy;}
+     // Native animation/world-alpha products can overshoot one. The native
+     // color conversion saturates; rejecting the pane makes every label blink
+diff --git a/titles/mm3d/adapter/mm3d_restoration.cpp b/titles/mm3d/adapter/mm3d_restoration.cpp
+index 1f0c690e..9eeac00d 100644
+--- a/titles/mm3d/adapter/mm3d_restoration.cpp
++++ b/titles/mm3d/adapter/mm3d_restoration.cpp
+@@ -14,6 +14,13 @@ using namespace Mm3dRestoration;
+ Mm3dRestorationPort::Mm3dRestorationPort(Mm3dGuestCalls& calls):mCalls(calls),mSession(std::make_unique<Session>()) {}
+ Mm3dRestorationPort::~Mm3dRestorationPort()=default;
+ void Mm3dRestorationPort::SetDekuiBridge(DekuiBridge bridge){mSession->dekui=std::move(bridge);}
++void Mm3dRestorationPort::ResetToStart(){
++    // Guest addresses (arena, strings, Hud2, the time-save state) and progress
++    // of the old game go; the host's own bridge and the user's texts stay.
++    // Assigned in place: registered handlers keep referring to this session.
++    Session fresh;fresh.dekui=std::move(mSession->dekui);fresh.message_edits=std::move(mSession->message_edits);
++    *mSession=std::move(fresh);
++}
+ u32 Mm3dRestorationPort::HudHeartWidget() const noexcept{return mSession->hud_widgets[3];}
+ 
+ std::optional<std::vector<MessageEdit>> Mm3dRestorationPort::ReadMessageEdits(std::string_view text,
+diff --git a/titles/mm3d/adapter/mm3d_restoration.h b/titles/mm3d/adapter/mm3d_restoration.h
+index 94f4932f..8e96a0d3 100644
+--- a/titles/mm3d/adapter/mm3d_restoration.h
++++ b/titles/mm3d/adapter/mm3d_restoration.h
+@@ -49,6 +49,8 @@ class Mm3dRestorationPort {
+         std::string_view json, std::string* error = nullptr);
+     Mm3dRestoration::PortCapabilities Capabilities(oot3d::recomp::a32::MemoryBus& memory) const;
+     static std::vector<std::uint32_t> RegistryBoundaries();
++    // The game went back to its first moment: forget the old game's objects.
++    void ResetToStart();
+     // Dynamic equivalent of donor s_hud.heart_group, zero before HUD Init.
+     std::uint32_t HudHeartWidget() const noexcept;
+ 
+diff --git a/titles/mm3d/adapter/mm3d_title_session.cpp b/titles/mm3d/adapter/mm3d_title_session.cpp
+index 39ed5c35..a82adaa2 100644
+--- a/titles/mm3d/adapter/mm3d_title_session.cpp
++++ b/titles/mm3d/adapter/mm3d_title_session.cpp
+@@ -195,6 +195,30 @@ public:
+       mGuestCalls.Install(mGuestPatches);
+       mRestoration.emplace(mGuestCalls);
+       mRestoration->Register(mGuestPatches);
++      // TRIAEVUM_PAD_TRACE=1: who closes the dialogue box, and how far its
++      // text had come (window +0x3DC state, +0x3B8 text state, +0x3B4 wait,
++      // +0x404/+0x408 page, +0x384 character). Always declines.
++      if (std::getenv("TRIAEVUM_PAD_TRACE") != nullptr) {
++        Mm3dGuestPatchSite site;
++        site.Pc = 0x001D17FCU;
++        site.Guard = {{0x001D1800U, 0xE92D4070U}, {0x001D1804U, 0xE1A04000U}, {0x001D1810U, 0xE59003DCU}};
++        site.Name = "trace.MessageWindowClose";
++        site.ContinuesAtNext = false;
++        site.HandlerReturnsNext = false;
++        site.Handler = [](oot3d::recomp::a32::GuestState &state,
++                          oot3d::recomp::a32::MemoryBus &memory) -> std::optional<std::uint32_t> {
++          const auto word = [&](std::uint32_t at) { std::uint32_t v = 0; (void)memory.Read32(at, &v); return v; };
++          const std::uint32_t window = state.r[0];
++          if (window != 0U && word(window + 0x3DCU) != 0U)
++            std::fprintf(stderr,
++                         "TRIAEVUM_DIALOG_CLOSE lr=%08x force=%u message=%04x state=%u text=%08x wait=%08x page=%u/%u line=%u char=%u r4=%08x r5=%08x\n",
++                         state.r[14], state.r[1], word(window + 0x3F4U) & 0xFFFFU, word(window + 0x3DCU),
++                         word(window + 0x3B8U), word(window + 0x3B4U), word(window + 0x404U),
++                         word(window + 0x408U), word(window + 0x384U), word(window + 0x388U), state.r[4], state.r[5]);
++          return std::nullopt;
++        };
++        mGuestPatches.Add(std::move(site));
++      }
+       mSingleScreen->BindRestoration(*mRestoration);
+       auto edits = setup.MessageEditsPath;
+ #if defined(TRIAEVUM_DEVELOPER_TOOLS)
+@@ -502,6 +526,7 @@ public:
+     mGuestPatches.ResetPending();
+     if (mSingleScreen) mSingleScreen->ResetButtonOverlay();
+   }
++  void ResetToStart() override { if (mRestoration) mRestoration->ResetToStart(); }
+   bool SavestateCapturePending() const override { return mGuestCalls.Active() != 0U; }
+ 
+   nlohmann::json CompositionSummary() const override {
+diff --git a/titles/mm3d/dekui/inventory_menu.h b/titles/mm3d/dekui/inventory_menu.h
+index 01c5aaae..92c41eba 100644
+--- a/titles/mm3d/dekui/inventory_menu.h
++++ b/titles/mm3d/dekui/inventory_menu.h
+@@ -28,7 +28,30 @@ struct Options {
+     NativeInventory::ButtonPose background{};
+     float shadow_width=1.f,shadow_opacity=1.f;
+ };
+-inline void Apply(const Options& o) {
++// Gear, Masks and Items over the whole 427x240 frame: the page on the left,
++// the four slots, the item's model and its text on the right. Every part keeps
++// its proportions (one scale for both axes).
++inline Options FullPage(Options o) {
++    o.x=-8.9f;o.y=44.f;o.scale=.87f;
++    o.masks_x=3.5f;o.masks_y=0.f;o.masks_scale=.97f;
++    o.bar_x=227.7f;o.bar_y=50.f;o.bar_scale=.66f;o.bar_spacing=69.f;
++    o.description_x=119.f;o.description_y=-4.5f;o.description_scale=.55f;
++    o.model_x=6.6f;o.model_y=1.9f;o.model_scale=.78f;
++    o.gear.poses[GearMenu::Panel]={-9.4f,44.f,.82f};
++    o.gear.poses[GearMenu::Right]={-33.3f,44.f,.85f};
++    o.gear.horizontal=true;
++    return o;
++}
++#if defined(__PROSPERO__)
++inline constexpr bool FullPageLayout=true;
++#else
++inline constexpr bool FullPageLayout=false;
++#endif
++inline void Apply(const Options& options) {
++    const bool full=FullPageLayout&&options.enabled&&options.gear.enabled&&
++        options.bar_enabled&&options.background_enabled;
++    const Options o=full?FullPage(options):options;
++    NativeInventory::full_page.store(full);
+     MenuHelp::Apply(o.help);
+     GearMenu::Apply(o.gear);
+     MenuTabs::gear_pose.x=o.gear_button.x;
+diff --git a/titles/mm3d/dekui/native_inventory.h b/titles/mm3d/dekui/native_inventory.h
+index 2186b2d5..c2ea4ac0 100644
+--- a/titles/mm3d/dekui/native_inventory.h
++++ b/titles/mm3d/dekui/native_inventory.h
+@@ -34,11 +34,24 @@ inline std::atomic<bool> buttons_enabled{true};
+ inline std::array<AtomicButtonPose,3> buttons; // Back, Masks, Items
+ inline std::atomic<bool> background_enabled{true};
+ inline AtomicButtonPose background_pose;
++// The pause pages laid out over the whole screen (InventoryMenu::FullPage)
++// instead of beside the game. Their background is then not background_pose,
++// which the song, notebook and item-present panels share.
++inline std::atomic<bool> full_page{false};
++inline constexpr ButtonPose FullPageBackground{-17.f,-80.f,1.36f};
++// Full-page layout: where the four slots' button labels go this frame, one even
++// row above the slots (native coordinates). Written before the page is drawn.
++struct SlotLabels { bool active=false;float x=0,y=0,spacing=0; };
++inline SlotLabels slot_labels;
++inline ButtonPose PageBackground() {
++    if(full_page.load())return FullPageBackground;
++    return {background_pose.x.load(),background_pose.y.load(),background_pose.scale.load()};
++}
+ inline std::atomic<float> shadow_width{1.f},shadow_opacity{1.f};
+ inline std::atomic<unsigned> status{0}, routed_icons{0};
+ inline std::optional<float> HorizontalSlideDistance(bool masks) {
+     const std::array<float,6> p{x.load(),scale.load(),masks?masks_x.load():0.f,
+-        masks?masks_scale.load():1.f,background_pose.x.load(),background_pose.scale.load()};
++        masks?masks_scale.load():1.f,PageBackground().x,PageBackground().scale};
+     for(float v:p)if(!std::isfinite(v))return {};
+     const float grid_right=std::clamp(p[0],-320.f,320.f)+std::clamp(p[2],-320.f,320.f)+
+         320*std::clamp(p[1],.5f,1.5f)*std::clamp(p[3],.5f,1.5f);
+@@ -144,7 +157,7 @@ struct Hook {
+             const float progress=std::clamp(f/4.f,0.f,1.f);
+             const float remaining=opening?1.f-progress:progress;
+             const std::array<float,8> poses{x.load(),scale.load(),bar_x.load(),bar_scale.load(),
+-                bar_spacing.load(),background_pose.x.load(),background_pose.scale.load(),bar_y.load()};
++                bar_spacing.load(),PageBackground().x,PageBackground().scale,bar_y.load()};
+             for(float v:poses)if(!std::isfinite(v))return;
+             const float strip_bottom=std::clamp(poses[7],-240.f,240.f)+64*std::clamp(poses[3],.35f,1.5f);
+             // Conservative bounds plus margin clear the top viewport at all GUI poses.
+@@ -172,10 +185,18 @@ struct Hook {
+         return {p.scale,0,0,p.scale,p.x+anchors[index][0]*(1-p.scale),p.y+anchors[index][1]*(1-p.scale)};
+     }
+     Affine BarTransform(int slot=-1) const {
++        const bool round_button=slot>4; // 5 and 6: see WidgetSlot
++        if(round_button)slot-=4;
+         Affine pose=slot<0?Affine{0,row_scale*(64+3*row_spacing)/240,-row_scale,0,
+             row_x,row_y+320*row_scale}:
+             Affine{row_scale,0,0,row_scale,row_x+row_scale*(32+slot*row_spacing-Anchors[slot][0]),
+             row_y+row_scale*(32-Anchors[slot][1])};
++        if(round_button) {
++            // Full-page layout: the round buttons (38 units) are drawn as large as
++            // the square ones (52 units), centred in the same row.
++            const float art=row_scale*52.f/38.f,cx=slot==2?283.f:295.f,cy=slot==2?146.f:97.f;
++            pose={art,0,0,art,row_x+row_scale*(32+slot*row_spacing)-art*cx,row_y+row_scale*33-art*cy};
++        }
+         if(slide_active) {
+             pose.tx-=pose.xx*bar_native_x;
+             pose.ty+=bar_slide_y-pose.yx*bar_native_x;
+@@ -258,7 +279,7 @@ struct Hook {
+         float edge=0;
+         for(unsigned part:{unsigned(GearMenu::Panel),unsigned(GearMenu::Right),unsigned(GearMenu::Background)}) {
+             auto p=GearMenu::Get(part);
+-            if(part==GearMenu::Background){p.x=background_pose.x.load();p.y=background_pose.y.load();p.scale=background_pose.scale.load();}
++            if(part==GearMenu::Background){const auto b=PageBackground();p.x=b.x;p.y=b.y;p.scale=b.scale;}
+             float l=p.x,r=p.x+264*p.scale,top=p.y,bottom=p.y+240*p.scale;
+             if(part==GearMenu::Background){top-=240*p.scale;r=p.x+(320+16*shadow_width.load())*p.scale;}
+             if(part==GearMenu::Right){l+=260;r=l+(GearMenu::horizontal.load()?200:58)*p.scale;bottom=p.y+(GearMenu::horizontal.load()?56:200)*p.scale;}
+@@ -383,6 +404,7 @@ struct Hook {
+         if(screen==4) { BackgroundPass(m,manager);return; }
+         if(screen!=5) return;
+         routed.clear(); routed_icons.store(0); status.store(1);
++        slot_labels={};
+         if(!(gear?GearMenu::enabled.load():enabled.load()) || !CurrentPanel(m) || !Pointer(manager,0x24)) return;
+         if(gear) {
+             gear_horizontal=GearMenu::horizontal.load();
+@@ -488,6 +510,8 @@ struct Hook {
+             m.Write(address+0x844,total);
+         }
+         routed=std::move(selected);
++        if(full_page.load()&&frame_bar&&!gear)
++            slot_labels={true,row_x+row_scale*32,row_y-4.4f+(slide_active?bar_slide_y:0.f),row_scale*row_spacing};
+         routed_icons.store(std::count_if(routed.begin(),routed.end(),[&](U32 entry) {
+             return std::find(icons.begin(),icons.end(),entry)!=icons.end();
+         })); status.store(2);
+@@ -635,7 +659,7 @@ struct Hook {
+         // panel to be submitted in this frame, rather than trusting a stale pointer.
+         const unsigned layers=(inventory_page||gear)?2u:1u;
+         if(!active||occurrences!=1||to[15].size()+layers>32||!LayoutNamed(m,background,"CommonBottomBg")) return;
+-        frame_background={background_pose.x.load(),background_pose.y.load(),background_pose.scale.load()};
++        frame_background=PageBackground();
+         auto& b=frame_background;
+         if(!std::isfinite(b.x)||!std::isfinite(b.y)||!std::isfinite(b.scale)) return;
+         b.x=std::clamp(b.x,-400.f,400.f);b.y=std::clamp(b.y,-240.f,240.f);b.scale=std::clamp(b.scale,.25f,2.f);
+@@ -679,7 +703,9 @@ struct Hook {
+             {"item_set2_pos01","disp_x_pane","btn_x_g","bb00_xbtn"},
+             {"item_set2_pos02","disp_y_pane","btn_y_g","bb00_ybtn"},
+             {"item_set2_pos03","disp_2_pane","btn_corner03_g","bb00_cbtn03"}}};
+-        for(unsigned i=0;i<names.size();++i) for(auto name:names[i]) if(Named(m,node,name)) return i;
++        for(unsigned i=0;i<names.size();++i) for(unsigned part=0;part<4;++part) if(Named(m,node,names[i][part]))
++            // Slots 5 and 6: the round X and Y button art, apart from its icon.
++            return full_page.load()&&part>=2&&(i==1||i==2)?int(i)+4:int(i);
+         return -1;
+     }
+     template<class Memory> bool Transform(Memory& m,U32 node,std::vector<Write>& writes,
+diff --git a/titles/mm3d/gameplay/mm3d_gameplay_options.h b/titles/mm3d/gameplay/mm3d_gameplay_options.h
+index 489f48ea..0d9e7df9 100644
+--- a/titles/mm3d/gameplay/mm3d_gameplay_options.h
++++ b/titles/mm3d/gameplay/mm3d_gameplay_options.h
+@@ -40,6 +40,7 @@
+ //     multiply) exactly as the forced predicate does; otherwise native.
+ // Input+0x8 is the held buttons; A is bit 0 on the 3DS pad.
+ #include "../adapter/mm3d_guest_patches.h"
++#include "triaevum_cheats.h"
+ #include <atomic>
+ #include <bit>
+ #include <cstdint>
+@@ -221,6 +222,7 @@ class GameplayOptions {
+     speed.Guard.assign(std::begin(kRollDashSpeedGuard), std::end(kRollDashSpeedGuard));
+     speed.Handler = [this](oot3d::recomp::a32::GuestState&, oot3d::recomp::a32::MemoryBus&)
+         -> std::optional<std::uint32_t> {
++      if (Cheats::Active().Speed.load(std::memory_order_relaxed)) return kRollDashSpeedApply;
+       if (!mRollDash.load(std::memory_order_relaxed) || !mDashing.load(std::memory_order_relaxed))
+         return std::nullopt;
+       mDashFrames.fetch_add(1, std::memory_order_relaxed);
+diff --git a/titles/mm3d/restoration/engine_hud.inc b/titles/mm3d/restoration/engine_hud.inc
+index 02035f7a..548b52e8 100644
+--- a/titles/mm3d/restoration/engine_hud.inc
++++ b/titles/mm3d/restoration/engine_hud.inc
+@@ -109,7 +109,7 @@ Routine Engine::HudDpad(u32 game) {
+         if(old!=g.Read32(icon+Layout::ui_ItemIcon::icon_id))Opacity(widget,can?1:.3f);else AddOpacity(widget,can?.25f:-.25f,.3f);
+     }
+     const auto hud=g.Read32(CommonLayouts+8);
+-    if(g.Read8(hud+Layout::ui_PlayHud::tatl_state)!=0){Opacity(w[14],0);fade=false;}
++    if(g.Read8(hud+Layout::ui_PlayHud::tatl_state)!=Layout::ui_PlayHud::tatl_hidden){Opacity(w[14],0);fade=false;}
+     else if(game&&g.Read8(Common+C::save__inventory__items)==Value(I::Ocarina)) {
+         const bool can=co_await CanUseItem(Value(I::Ocarina));AddOpacity(w[14],can?.25f:-.25f,.3f);
+         const auto icon=g.Read32(w[14]+Layout::ui_Widget::layout),source=g.Read32(s.hud+H::icon_c_btn02);
+diff --git a/titles/mm3d/restoration/engine_link.inc b/titles/mm3d/restoration/engine_link.inc
+index 342ecb28..9716cd2f 100644
+--- a/titles/mm3d/restoration/engine_link.inc
++++ b/titles/mm3d/restoration/engine_link.inc
+@@ -55,7 +55,7 @@ Routine Engine::LinkCalc() {
+     s.is_swimming=Flag(p,P::flags1,Value(Enum::Player::Flag1::InWater))&&(g.Read16(p+A::flags_94)&Value(Enum::Actor::Flag94::Grounded))==0;
+     co_await FastArrow(p);
+     const auto hud=g.Read32(CommonLayouts+8);
+-    if(hud&&g.Read8(hud+Layout::ui_PlayHud::tatl_state)==0&&g.Read8(Common+C::save__inventory__items)==Value(Enum::Items::ItemId::Ocarina)&&g.Read16(s.gctx+G::hud_state__item_btn_opacity+8)==255&&pad&&(g.Read32(pad+Layout::pad_State::input__new_buttons)&Button::Right)) {
++    if(hud&&g.Read8(hud+Layout::ui_PlayHud::tatl_state)==Layout::ui_PlayHud::tatl_hidden&&g.Read8(Common+C::save__inventory__items)==Value(Enum::Items::ItemId::Ocarina)&&g.Read16(s.gctx+G::hud_state__item_btn_opacity+8)==255&&pad&&(g.Read32(pad+Layout::pad_State::input__new_buttons)&Button::Right)) {
+         g.Write8(p+P::action_type,u8(Enum::Player::ActionType::OcarinaOrTransformation));g.Write8(p+P::action,u8(Enum::Items::Action::Ocarina));
+     }co_return 0;
+ }
+diff --git a/titles/mm3d/restoration/engine_main.inc b/titles/mm3d/restoration/engine_main.inc
+index 03480c82..bf61e483 100644
+--- a/titles/mm3d/restoration/engine_main.inc
++++ b/titles/mm3d/restoration/engine_main.inc
+@@ -89,7 +89,17 @@ Routine Engine::ScheduleTrigger() {
+     const u32 held=g.Read32(s.gctx+G::pad_state__input__buttons),pressed=g.Read32(s.gctx+G::pad_state__input__new_buttons);
+     const bool zr=(held&Button::ZR)!=0,start=(pressed&Button::Start)!=0,select=(pressed&Button::Select)!=0;
+     if(!zr&&select)co_await OpenScreen(4);
+-    if(!zr&&start&&(g.Read8(Common+C::save__inventory__collect_register+2)&4))co_await OpenScreen(2);
++    const bool notebook=(g.Read8(Common+C::save__inventory__collect_register+2)&4)!=0;
++#if defined(__PROSPERO__)
++    // The console keeps the DualSense's Create button (SELECT) for itself:
++    // Options opens the items, and ZR+Options the notebook once it is owned.
++    if(start&&!select) {
++        if(!zr)co_await OpenScreen(4);
++        else if(notebook)co_await OpenScreen(2);
++    }
++#else
++    if(!zr&&start&&notebook)co_await OpenScreen(2);
++#endif
+     // dekui MenuShortcuts removes ZR+Start. MinimapShortcut takes precedence
+     // at ref 0x7d06c4 and preserves the ZR+Select test at ref 0x7d06dc.
+     if(zr&&select) {
+@@ -160,6 +170,8 @@ void Engine::EditMessage(u32 self,u16 id) {
+ Routine Engine::MessageGet(u32 self,u16 id,u32 out) {
+     namespace M=Layout::Message;
+     const u16 lookup=id==0x195e?0x1962:id;
++    static const bool trace=std::getenv("TRIAEVUM_PAD_TRACE")!=nullptr;
++    if(trace)std::fprintf(stderr,"TRIAEVUM_MESSAGE id=%04x\n",unsigned(id));
+     if(s.dekui){auto cpu=context.Saved;cpu.r[0]=self;cpu.r[1]=lookup;s.dekui(0xfffe90,cpu,g.Bus());}
+     EditMessage(self,lookup);
+     const u32 base=g.Read32(self+4),entries=g.Read32(self+8),size=g.Read32(self+12),stride=g.Read32(self+16);
+@@ -183,6 +195,8 @@ Routine Engine::MessageGet(u32 self,u16 id,u32 out) {
+         if(languages&(1u<<language)) {const auto offset=g.Read32(entry+12+8*index);length=g.Read32(entry+16+8*index);++index;
+             if(offset>size||length>size-offset)co_return 0;ptr=base+offset;}
+         g.Write32(text+4,ptr);g.Write32(text+8,length);
++        if(trace&&ptr)std::fprintf(stderr,"TRIAEVUM_MESSAGE_TEXT id=%04x language=%u text=%08x length=%u coding=%08x bytes=%08x %08x %08x %08x\n",
++            unsigned(id),language,ptr,length,g.Read32(text),g.Read32(ptr&~3u),g.Read32((ptr&~3u)+4),g.Read32((ptr&~3u)+8),g.Read32((ptr&~3u)+12));
+     }
+     co_return 1;
+ }
+diff --git a/titles/mm3d/restoration/layout.h b/titles/mm3d/restoration/layout.h
+index 023e03f2..ecbe2cc7 100644
+--- a/titles/mm3d/restoration/layout.h
++++ b/titles/mm3d/restoration/layout.h
+@@ -381,6 +381,7 @@ inline constexpr std::uint32_t name=0x8; // const char * name
+ namespace ui_PlayHud {
+ inline constexpr std::uint32_t Size=0x23c;
+ inline constexpr std::uint32_t tatl_state=0x19d; // TatlHudState tatl_state
++inline constexpr std::uint8_t tatl_hidden=4; // TatlHudState::Hidden
+ }
+ namespace ui_PlayBActionIcon {
+ inline constexpr std::uint32_t Size=0x19c;
+diff --git a/titles/mm3d/restoration/port_tests.inc b/titles/mm3d/restoration/port_tests.inc
+index f6fc2d4c..2edcaabc 100644
+--- a/titles/mm3d/restoration/port_tests.inc
++++ b/titles/mm3d/restoration/port_tests.inc
+@@ -138,6 +138,14 @@ inline void PlayerAndCamera() {
+     r[0]=Fixture::game;r[1]=Fixture::player;r[2]=1;g.Write16(Fixture::player+P::zora_swim_a_press_duration,7);f.Run("rst_link_SwitchToZoraFastSwim");Check(r[0]==1&&f.calls.back().entry==Code(0x220ea0),"delayed swim switch");
+     using I=Enum::Items::ItemId;g.Write8(Common+C::save__inventory__masks, u8(I::GoronMask));g.Write32(Fixture::pad+Layout::pad_State::input__new_buttons,Button::Up);f.Run("TriggerItemUseHook");Check(g.Read8(Fixture::player+P::action)==Value(Enum::Items::Action::GoronMask),"fast Goron transform");
+     g.Write32(Fixture::player+P::flags1,Value(Enum::Player::Flag1::InWater));g.Write8(Fixture::player+P::action,0);f.Run("TriggerItemUseHook");Check(g.Read8(Fixture::player+P::action)==0,"Goron transform blocked in water");
++    // D-pad right plays the ocarina while Tatl's prompt is hidden, and only then.
++    g.Write32(Fixture::player+P::flags1,0);g.Write32(CommonLayouts+8,0x08a10000);g.Write8(Common+C::save__inventory__items,u8(I::Ocarina));
++    g.Write16(Fixture::game+G::hud_state__item_btn_opacity+8,255);g.Write32(Fixture::pad+Layout::pad_State::input__new_buttons,Button::Right);
++    for(const u8 tatl:{u8(1),Layout::ui_PlayHud::tatl_hidden}) {
++        g.Write8(0x08a10000+Layout::ui_PlayHud::tatl_state,tatl);g.Write8(Fixture::player+P::action,0);f.Run(f.e.LinkCalc());
++        Check((g.Read8(Fixture::player+P::action)==Value(Enum::Items::Action::Ocarina))==(tatl==Layout::ui_PlayHud::tatl_hidden),"D-pad ocarina follows Tatl's prompt");
++    }
++    g.Write32(Fixture::pad+Layout::pad_State::input__new_buttons,0);
+     g.Write32(Fixture::player+P::flags1,0);g.Write8(Common+C::save__inventory__items,1);g.Write8(Common+C::save__inventory__items+1,2);g.Write8(Common+C::save__player__magic,8);
+     g.Write8(Fixture::player+P::current_action,9);g.Write8(Fixture::player+P::action_type,3);g.Write8(Fixture::player+P::item_btn_slot,2);g.Write32(Fixture::game+G::pad_state__input__new_buttons,Button::ZL);
+     f.Run(f.e.FastArrow(Fixture::player));Check(f.session.arrow_action==10&&g.Read8(Common+C::save__equipment__data+2)==2,"fast arrow changes exact equipped slot");
+diff --git a/titles/oot3d/environment/oot3d_scene_environment.cpp b/titles/oot3d/environment/oot3d_scene_environment.cpp
+index 48952e38..a272929e 100644
+--- a/titles/oot3d/environment/oot3d_scene_environment.cpp
++++ b/titles/oot3d/environment/oot3d_scene_environment.cpp
+@@ -473,6 +473,15 @@ void SceneEnvironmentRuntime::PublishLocked(bool edited) {
+         unsigned(mState.Sources[0]), unsigned(mState.Sources[1]));
+ #endif
+   mState.Published = resolved;
++#if defined(__PROSPERO__)
++  static int loggedScene = -1;
++  if (mState.SceneId && loggedScene != int(*mState.SceneId)) {
++    loggedScene = int(*mState.SceneId);
++    std::fprintf(stderr, "PS5_ENVIRONMENT scene=0x%04X night=%.2f day_source=%u night_source=%u day_file=%s error=%s\n",
++                 unsigned(*mState.SceneId), weight, unsigned(mState.Sources[0]), unsigned(mState.Sources[1]),
++                 mState.SourcePaths[0].filename().string().c_str(), mState.Error.c_str());
++  }
++#endif
+   if (!mPublished || *mPublished != resolved) { mPublished = resolved; mPublish(resolved); }
+ }
+ 
+diff --git a/titles/oot3d/topscreen/oot3d_top_screen_gameplay_runtime.cpp b/titles/oot3d/topscreen/oot3d_top_screen_gameplay_runtime.cpp
+index e7ab059d..8f756abc 100644
+--- a/titles/oot3d/topscreen/oot3d_top_screen_gameplay_runtime.cpp
++++ b/titles/oot3d/topscreen/oot3d_top_screen_gameplay_runtime.cpp
+@@ -1,6 +1,7 @@
+ #include "oot3d_top_screen_gameplay_runtime.h"
+ #include "oot3d_native_trigonometry.h"
+ 
++#include "triaevum_cheats.h"
+ #include <algorithm>
+ #include <array>
+ #include <bit>
+@@ -31,6 +32,7 @@ constexpr std::uint32_t kWebLandingActionHeavy = 0x95U;
+ constexpr std::uint32_t kLandingRollActionTable = 0x0053A790U;
+ 
+ // 3.0 0x005D8BA8 inputs.
++bool SpeedCheat() { return Oot3dNativeGame::Cheats::Active().Speed.load(std::memory_order_relaxed); }
+ constexpr std::uint32_t kPlayStatePointer = 0x005043D4U + 0x0CU;
+ constexpr std::uint32_t kSaveContext = 0x00587958U;
+ constexpr std::uint32_t kSaveLinkAge = kSaveContext + 0x04U;      // 0 adult, 1 child
+@@ -177,11 +179,11 @@ bool TopScreenGameplayRuntime::ShouldObserve(std::uint32_t pc) const noexcept {
+   case kTopScreenLandingRollWebSite:
+     return mConfig.LandingRollFix;
+   case kTopScreenDashStateEntry:
+-    return mConfig.RollDash || mRestorePending ||
++    return mConfig.RollDash || SpeedCheat() || mRunScale != 1.0F || mRestorePending ||
+            mDashQueryPending || mIdleShifted;
+   case kTopScreenDashTurnSpeedSite:
+   case kTopScreenDashMoveSpeedSite:
+-    return mConfig.RollDash && mRunScale != 1.0F;
++    return (mConfig.RollDash || SpeedCheat()) && mRunScale != 1.0F;
+   case kTopScreenDashRollSpeedSite:
+     // The cross-fade watches every call to see the dash answer switch.
+     return mConfig.RollDash || mRollStep != RollStep::None;
+@@ -451,6 +453,8 @@ void TopScreenGameplayRuntime::UpdateDashState(bool eligible) {
+       }
+     }
+   }
++  if (player != 0U && SpeedCheat() && mRunScale < Oot3dNativeGame::Cheats::kSpeedScale)
++    mRunScale = Oot3dNativeGame::Cheats::kSpeedScale;
+   if (mInRoll) ++mDashFrames;
+ 
+   // 0x005D95A0..0x005D95C0: the dash swaps the idle word while it lasts.
+@@ -577,7 +581,7 @@ bool TopScreenGameplayRuntime::DashSpeedSite(std::uint32_t pc,
+                                              oot3d::recomp::a32::GuestState &state,
+                                              oot3d::recomp::a32::ExecutionResult *result,
+                                              std::uint32_t *blocksConsumed) {
+-  if (!mConfig.RollDash) return false;
++  if (!mConfig.RollDash && !SpeedCheat()) return false;
+   switch (pc) {
+   case kTopScreenDashTurnSpeedSite: {
+     if (mRunScale == 1.0F) return false;
+diff --git a/titles/oot3d/topscreen/oot3d_top_screen_reframed_file_select.cpp b/titles/oot3d/topscreen/oot3d_top_screen_reframed_file_select.cpp
+index 779986e3..819c9f60 100644
+--- a/titles/oot3d/topscreen/oot3d_top_screen_reframed_file_select.cpp
++++ b/titles/oot3d/topscreen/oot3d_top_screen_reframed_file_select.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include <algorithm>
+ #include <bit>
++#include <cstdio>
+ #include <stdexcept>
+ 
+ namespace Oot3dNativeGame {
+@@ -257,6 +258,20 @@ bool TopScreenReframedFileSelect::Begin(std::uint32_t pc,
+       return false;
+     }
+   }
++#if defined(__PROSPERO__)
++  // What the game has to draw at each site: a few lines per file selection.
++  static std::array<std::uint32_t, kHookPcs.size()> seen{};
++  const auto site = static_cast<std::size_t>(std::find(kHookPcs.begin(), kHookPcs.end(), pc) - kHookPcs.begin());
++  if (site < seen.size() && (++seen[site] == 1U || seen[site] == 60U || seen[site] == 240U)) {
++    const auto peek = [this](std::uint32_t address) {
++      std::uint32_t value = 0xFFFFFFFFU;
++      return mMemory.Read32(address, &value) ? value : 0xFFFFFFFFU;
++    };
++    std::fprintf(stderr, "PS5_FILESELECT site=%08X count=%u board=%u steps=%zu r0=%08X objects=%u flag=%u caption=%u text=%08X/%08X\n",
++                 pc, seen[site], peek(kFileBoardState), mSteps.size(), state.r[0], peek(state.r[0] + 0x24U),
++                 peek(state.r[0] + 0x764U), unsigned(mGuidanceVisible), peek(state.r[4] + 0x7440U), peek(state.r[4] + 0x7444U));
++  }
++#endif
+   mSite = pc;
+   return true;
+ }
+diff --git a/tools/oot3d/native_game_runtime/oot3d_in_game_menu.cpp b/tools/oot3d/native_game_runtime/oot3d_in_game_menu.cpp
+index d7f4f916..2059ce9e 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_in_game_menu.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_in_game_menu.cpp
+@@ -1,3 +1,4 @@
++#include "triaevum_cheats.h"
+ #include "oot3d_in_game_menu.h"
+ 
+ #include "oot3d_menu_audio.h"
+@@ -241,6 +242,7 @@ Menu::Document InGameMenu::BuildDocument() {
+   BuildControlsTab(document);
+   BuildPhotoModeTab(document);
+   BuildGameTab(document);
++  BuildCheatsTab(document);
+   BuildHelpTab(document);
+   return document;
+ }
+@@ -643,10 +645,19 @@ void InGameMenu::BuildGraphicsTab(Menu::Document &document) {
+       [](const auto &s) { return static_cast<int>(s.Effects.GlobalIllumination.Mode); },
+       [](auto &s, int value) { s.Effects.GlobalIllumination.Mode = static_cast<GlobalIlluminationMode>(value); }));
+   tab.Rows.push_back(choice(
++#ifdef __PROSPERO__
++      // Distributed without the iMMERSE module: MXAO is not offered, and a saved MXAO choice shows as the Off it renders.
++      "Ambient occlusion", "Darkens creases and contact areas. Multiscale GTAO is the lightest, CACAO the most detailed.",
++      {"Off", "Multiscale GTAO", "FidelityFX CACAO"},
++      [](const auto &s) {
++        return s.Effects.AmbientOcclusion == AmbientOcclusionMode::Mxao ? 0 : static_cast<int>(s.Effects.AmbientOcclusion);
++      },
++#else
+       "Ambient occlusion", "Darkens creases and contact areas. Multiscale GTAO is the lightest, CACAO and MXAO are "
+                            "the most detailed; their fine parameters are in F1.",
+       {"Off", "Multiscale GTAO", "FidelityFX CACAO", "iMMERSE MXAO"},
+       [](const auto &s) { return static_cast<int>(s.Effects.AmbientOcclusion); },
++#endif
+       [](auto &s, int value) { s.Effects.AmbientOcclusion = static_cast<AmbientOcclusionMode>(value); }));
+   {
+     auto row = choice("Shadows", "Virtual shadow maps cast the scene's sun or moon light from every actor and the "
+@@ -1104,6 +1115,34 @@ void InGameMenu::BuildPhotoModeTab(Menu::Document &document) {
+   document.Tabs.push_back(std::move(tab));
+ }
+ 
++void InGameMenu::BuildCheatsTab(Menu::Document &document) {
++  Menu::Tab tab;
++  tab.Title = "Cheats";
++  auto &cheats = Cheats::Active();
++  const auto toggle = [&tab](std::string key, std::string help, std::atomic<bool> &value) {
++    Row row;
++    row.Key = std::move(key);
++    row.Kind = RowKind::Toggle;
++    row.Help = std::move(help);
++    row.Read = [&value] { return value.load() ? 1 : 0; };
++    row.Write = [&value](int on) -> WriteResult {
++      value.store(on != 0);
++      return {"Off again at the next start", false};
++    };
++    row.Modified = [&value] { return value.load(); };
++    tab.Rows.push_back(std::move(row));
++  };
++  tab.Rows.push_back(Heading("Refills are kept if you save"));
++  toggle("Infinite rupees", "Keeps your wallet full, up to the size you own.", cheats.Rupees);
++  toggle("Invincibility", "Keeps your hearts full. Hits still push you back.", cheats.Health);
++  toggle("Infinite magic", "Keeps the magic meter full, once you have magic.", cheats.Magic);
++  toggle("Infinite items", "Keeps arrows, bombs and the other counted items you own full.", cheats.Items);
++  tab.Rows.push_back(Heading("Movement"));
++  toggle("Moon jump", "Hold L3 (press the left stick) to rise.", cheats.MoonJump);
++  toggle("Faster movement", "Link runs one and a half times as fast.", cheats.Speed);
++  document.Tabs.push_back(std::move(tab));
++}
++
+ void InGameMenu::BuildGameTab(Menu::Document &document) {
+   Menu::Tab tab;
+   tab.Title = "Game";
+@@ -1305,6 +1344,23 @@ void InGameMenu::BuildGameTab(Menu::Document &document) {
+     };
+     tab.Rows.push_back(std::move(row));
+   }
++  if (host.ReturnToTitle && host.ReturnToTitleReady) {
++    Row row;
++    row.Key = "Return to title screen";
++    row.Kind = RowKind::Action;
++    row.Help = "Starts the game over without closing it, after asking. Progress since your last save is lost; "
++               "saves and settings are kept.";
++    row.Available = host.ReturnToTitleReady;
++    row.UnavailableReason = "Not available in this session";
++    row.Activate = [this]() -> WriteResult {
++      mModel.SetModal(Menu::ReturnToTitleConfirmation([this] {
++        mOwners.Host.ReturnToTitle();
++        mModel.Close();
++      }));
++      return {"Return to the title screen?", false};
++    };
++    tab.Rows.push_back(std::move(row));
++  }
+   if (host.QuitGame) {
+     Row row;
+     row.Key = "Quit game";
+diff --git a/tools/oot3d/native_game_runtime/oot3d_in_game_menu.h b/tools/oot3d/native_game_runtime/oot3d_in_game_menu.h
+index 9b64a809..dc490fe3 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_in_game_menu.h
++++ b/tools/oot3d/native_game_runtime/oot3d_in_game_menu.h
+@@ -93,6 +93,10 @@ struct InGameMenuHost {
+   // Ends the session normally: pending host settings are written through
+   // their owners and the window closes (the launch marker is cleared).
+   std::function<void()> QuitGame;
++  // Starts the game over from its first moments, like a console's soft
++  // reset. ReturnToTitleReady is false when that moment was not kept.
++  std::function<void()> ReturnToTitle;
++  std::function<bool()> ReturnToTitleReady;
+ };
+ 
+ struct InGameMenuOwners {
+@@ -149,6 +153,7 @@ private:
+   void BuildControlsTab(Menu::Document &document);
+   void BuildPhotoModeTab(Menu::Document &document);
+   void BuildGameTab(Menu::Document &document);
++  void BuildCheatsTab(Menu::Document &document);
+   void BuildHelpTab(Menu::Document &document);
+   [[nodiscard]] Menu::HelpContent HelpContent() const;
+   void RefreshSnapshots();
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host.cpp b/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host.cpp
+index e6cf0c9a..a0eb7942 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host.cpp
+@@ -1551,6 +1551,12 @@ void NativeA32CtrHostServices::AdvanceSystemTicks(uint64_t ticks) {
+     mNextDspAudioFrameTick += elapsedFrames * DspAudioFrameTicks;
+ }
+ 
++bool NativeA32CtrHostServices::SaveFileOpenNow() const {
++    return std::any_of(mHandles.begin(), mHandles.end(), [](const HandleRecord& record) {
++        return record.Object && !record.Object->FileClosed && record.Object->Type == "client_session:file:savedata";
++    });
++}
++
+ std::optional<uint64_t> NativeA32CtrHostServices::NextSleepWakeTick() const {
+     if (mSleepWaiters.empty()) {
+         return std::nullopt;
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host.h b/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host.h
+index a73aa6eb..76061418 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host.h
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host.h
+@@ -300,6 +300,10 @@ class NativeA32CtrHostServices final : public NativeA32HostServices {
+     void AdvanceSystemTicks(uint64_t ticks);
+     std::optional<uint64_t> NextSleepWakeTick() const;
+     size_t PendingSleepCount() const;
++    // Whether the game has opened a file of its save data since it started,
++    // and whether one is open now (a save may be half written).
++    bool SaveFileOpened() const noexcept { return mSaveFileOpened; }
++    bool SaveFileOpenNow() const;
+     uint32_t TakePendingDspAudioFrames();
+     bool SignalDspAudioFrame();
+     NativeA32CtrHidUpdateResult
+@@ -543,6 +547,7 @@ class NativeA32CtrHostServices final : public NativeA32HostServices {
+     NativeA32CtrHostConfig mConfig;
+     NativeA32CtrRuntimeProfile mRuntimeProfile;
+     std::vector<HandleRecord> mHandles;
++    bool mSaveFileOpened = false;
+     std::vector<ArbiterWaiter> mArbiterWaiters;
+     std::vector<SynchronizationWaiter> mSynchronizationWaiters;
+     std::vector<SleepWaiter> mSleepWaiters;
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host_fs.cpp b/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host_fs.cpp
+index f8561b1a..30f1289f 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host_fs.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host_fs.cpp
+@@ -713,6 +713,7 @@ NativeA32HostResult NativeA32CtrHostServices::HandleFsRequest(
+                                         : 0U;
+                     auto file = std::make_shared<KernelObject>();
+                     file->Type = "client_session:file:savedata";
++                    mSaveFileOpened = true;
+                     file->FilePath = *relativePath;
+                     file->FileOffset = 0;
+                     file->FileOpenMode = openMode;
+@@ -745,6 +746,7 @@ NativeA32HostResult NativeA32CtrHostServices::HandleFsRequest(
+                     if (exists && !fileError) {
+                         auto file = std::make_shared<KernelObject>();
+                         file->Type = "client_session:file:savedata";
++                    mSaveFileOpened = true;
+                         file->FilePath = filePath;
+                         file->FileOffset = 0;
+                         file->FileSize = std::filesystem::file_size(
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host_time.cpp b/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host_time.cpp
+index 799d6aac..f4302d0d 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host_time.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_ctr_host_time.cpp
+@@ -20,6 +20,7 @@
+ // the SDK year/month/day getters under Unicorn); 3155760000000 is exact.
+ #include "oot3d_native_a32_ctr_host_internal.h"
+ 
++#include <chrono>
+ #include <ctime>
+ 
+ #if defined(__SWITCH__)
+@@ -73,8 +74,17 @@ int64_t HostUtcOffsetSeconds(int64_t utcSeconds) {
+     if (localtime_r(&value, &local) == nullptr) {
+         return 0;
+     }
++#if defined(__PROSPERO__)
++    // The console's localtime does not report the zone in tm_gmtoff,
++    // and it exports no timegm.
++    const std::chrono::sys_days day = std::chrono::year{local.tm_year + 1900} /
++                                      (local.tm_mon + 1) / local.tm_mday;
++    return static_cast<int64_t>(day.time_since_epoch().count()) * 86400 + local.tm_hour * 3600 +
++           local.tm_min * 60 + local.tm_sec - utcSeconds;
++#else
+     return static_cast<int64_t>(local.tm_gmtoff);
+ #endif
++#endif
+ }
+ 
+ // The host's local wall clock in CTR form. On Switch, libnx seeds newlib's
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_romfs_layers.cpp b/tools/oot3d/native_game_runtime/oot3d_native_a32_romfs_layers.cpp
+index 3c9f1dcb..8568f0f1 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_romfs_layers.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_romfs_layers.cpp
+@@ -1,7 +1,9 @@
+ #include "oot3d_native_a32_romfs_layers.h"
+ #include "oot3d_native_a32_romfs_overlay.h"
++#include "triaevum_message_archive.h"
+ 
+ #include <algorithm>
++#include <cstdio>
+ #include <cstring>
+ #include <fstream>
+ #include <map>
+@@ -60,6 +62,30 @@ class HostRangeFile final : public NativeA32CtrFile {
+     uint64_t mSize;
+ };
+ 
++// A layer file that is served corrected, from memory.
++class MemoryFile final : public NativeA32CtrFile {
++  public:
++    explicit MemoryFile(std::vector<uint8_t> bytes) : mBytes(std::move(bytes)) {}
++    bool Read(uint64_t offset, std::span<uint8_t> destination, uint32_t* returnedSize) override {
++        if (offset > mBytes.size() || destination.size() > mBytes.size() - offset) {
++            return false;
++        }
++        if (!destination.empty()) {
++            std::memcpy(destination.data(), mBytes.data() + offset, destination.size());
++        }
++        if (returnedSize != nullptr) {
++            *returnedSize = static_cast<uint32_t>(destination.size());
++        }
++        return true;
++    }
++    bool Write(uint64_t, std::span<const uint8_t>, uint32_t*) override { return false; }
++    bool Resize(uint64_t) override { return false; }
++    uint64_t Size() const noexcept override { return mBytes.size(); }
++
++  private:
++    std::vector<uint8_t> mBytes;
++};
++
+ // The merged level 3: its metadata in memory, then each file's data read
+ // from where it lives; the bytes between files are zero.
+ class OverlayFile final : public NativeA32CtrFile {
+@@ -453,6 +479,20 @@ bool ApplyLayer(DirectoryNode& root, const std::filesystem::path& layer,
+         }
+         FileNode file{components.back(), std::make_shared<HostRangeFile>(std::move(stream), 0U, size), 0U,
+                       size};
++        if (path.extension() == ".gmsg" && size <= 0x1000000U) {
++            std::vector<uint8_t> archive(static_cast<size_t>(size));
++            uint32_t read = 0;
++            if (!file.Source->Read(0U, archive, &read) || read != archive.size()) {
++                SetError(error, "cannot read RomFS overlay file " + path.string());
++                return false;
++            }
++            if (auto aligned = AlignMessageArchive(archive)) {
++                std::fprintf(stderr, "TRIAEVUM_MESSAGE_ARCHIVE_ALIGNED file=%s bytes=%zu was=%zu\n",
++                             path.filename().string().c_str(), aligned->size(), archive.size());
++                file.Size = aligned->size();
++                file.Source = std::make_shared<MemoryFile>(std::move(*aligned));
++            }
++        }
+         auto existing = std::find_if(directory->Files.begin(), directory->Files.end(),
+                                      [&](const FileNode& candidate) { return candidate.Name == file.Name; });
+         if (existing != directory->Files.end()) {
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_savestate.cpp b/tools/oot3d/native_game_runtime/oot3d_native_a32_savestate.cpp
+index c3fce4fe..b762cd85 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_savestate.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_savestate.cpp
+@@ -41,7 +41,10 @@ nlohmann::json EncodeProjection(const TopScreenPauseProjectionState& state) {
+     for (const auto& p : state.IconX) icons.push_back(word(p));
+     auto iconsY = nlohmann::json::array();
+     for (const auto& p : state.IconY) iconsY.push_back(word(p));
+-    return {{"visible", state.AlternatePage}, {"offset_x", state.OffsetX},
++    auto corners = nlohmann::json::array();
++    for (const auto& p : state.MapCorners) corners.push_back(word(p));
++    return {{"map_corners", std::move(corners)},
++            {"visible", state.AlternatePage}, {"offset_x", state.OffsetX},
+             {"offset_y", state.OffsetY}, {"quest_gate", state.NativeQuestGate},
+             {"model_adjusted", state.QuestDrawModelAdjusted},
+             {"map_x", word(state.MapX)}, {"map_y", word(state.MapY)},
+@@ -78,6 +81,11 @@ TopScreenPauseProjectionState DecodeProjection(const nlohmann::json& encoded) {
+             throw std::runtime_error("invalid TopScreen indicator state");
+         for (size_t i = 0; i < found->size(); ++i) state.IconY[i] = word((*found)[i]);
+     }
++    if (const auto found = encoded.find("map_corners"); found != encoded.end()) {
++        if (!found->is_array() || found->size() != state.MapCorners.size())
++            throw std::runtime_error("invalid TopScreen minimap state");
++        for (size_t i = 0; i < found->size(); ++i) state.MapCorners[i] = word((*found)[i]);
++    }
+     return state;
+ }
+ 
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_frame.cpp b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_frame.cpp
+index c808ed24..3006c558 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_frame.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_frame.cpp
+@@ -1,5 +1,6 @@
+ // Native A32 window session: one frame of the loop and the renderer-side work it schedules.
+ #include "oot3d_native_a32_window_session.h"
++#include "triaevum_ocarina_toggle.h"
+ #include "oot3d_overlay_acceptance_driver.h"
+ #include "fast/extension/visual_clock.h"
+ #include "fast/extension/presentation_freeze.h"
+@@ -1222,6 +1223,8 @@ bool NativeA32WindowSession::RunFrame() {
+     }
+   }
+   ServiceSavestateRequests();
++  ServiceTitlePoint();
++  ServiceCheats();
+   {
+     if (Oot3dNativeGame::ShouldCaptureNativeA32AutomatedState(
+             launch.SaveStateFrameAvailable,
+@@ -1677,6 +1680,28 @@ bool NativeA32WindowSession::UpdateGuestServicesForRefresh(
+         std::max(maximumVblankDeadlineOvershootTicks,
+                  clockResolution.OvershootTicks);
+   }
++#ifdef __PROSPERO__
++  // D-pad right puts Majora's ocarina away again (triaevum_ocarina_toggle.h).
++  if (titleSession != nullptr && std::string_view(titleSession->GameName()) == "Majora's Mask 3D") {
++    static Oot3dNativeGame::OcarinaToggle ocarinaToggle;
++    const auto word = [&](uint32_t address) {
++      uint32_t value = 0;
++      return process.Memory().Read32(address, &value) ? value : 0U;
++    };
++    const auto byte = [&](uint32_t address) {
++      uint8_t value = 0;
++      return process.Memory().Read8(address, &value) ? uint32_t{value} : 0U;
++    };
++    const auto given = ocarinaToggle.Apply(inputFrame.Hid.Buttons, Oot3dNativeGame::OcarinaToggle::Playing(word, byte));
++    static const bool trace = std::getenv("TRIAEVUM_PAD_TRACE") != nullptr;
++    static bool closing = false;
++    if (const bool now = given != inputFrame.Hid.Buttons; now != closing) {
++      closing = now;
++      if (trace && now) std::fprintf(stderr, "TRIAEVUM_OCARINA_AWAY frame=%u\n", static_cast<unsigned>(frameCount));
++    }
++    inputFrame.Hid.Buttons = given;
++  }
++#endif
+   const auto hidUpdate = hostServices.AdvanceHidToCurrentTick(
+       process.Memory(), inputFrame.Hid);
+   if (hidUpdate.Status ==
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_input.cpp b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_input.cpp
+index 02be246c..e46085e0 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_input.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_input.cpp
+@@ -378,6 +378,22 @@ PollNativeA32Input(Fast::Fast3dWindow &window,
+     menu.Back = key(Ship::KbScancode::LUS_KB_BACKSPACE) || padButton(SDL_CONTROLLER_BUTTON_B);
+     menu.TabPrevious = key(Ship::KbScancode::LUS_KB_Q) || padButton(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+     menu.TabNext = key(Ship::KbScancode::LUS_KB_E) || padButton(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
++    pollingState.MoonJumpHeld = !hostGuiVisible && padButton(SDL_CONTROLLER_BUTTON_LEFTSTICK) &&
++                                !padButton(SDL_CONTROLLER_BUTTON_RIGHTSTICK);
++    // TRIAEVUM_PAD_TRACE=1: each change of the pad's buttons (SDL order).
++    static const bool padTrace = std::getenv("TRIAEVUM_PAD_TRACE") != nullptr;
++    if (padTrace) {
++      uint32_t held = 0;
++      for (int button = 0; button < SDL_CONTROLLER_BUTTON_MAX; ++button)
++        if (padButton(static_cast<SDL_GameControllerButton>(button))) held |= 1U << button;
++      if (pad != nullptr) { // L2 and R2, as in the pad state's bits
++        if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8192) held |= 1U << 30;
++        if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8192) held |= 1U << 31;
++      }
++      if (held != pollingState.TracedPadButtons)
++        std::fprintf(stderr, "TRIAEVUM_PAD ms=%u held=%06x\n", SDL_GetTicks(), held);
++      pollingState.TracedPadButtons = held;
++    }
+     const auto chord = pollingState.MenuChord.Update(padButton(SDL_CONTROLLER_BUTTON_LEFTSTICK),
+                                                      padButton(SDL_CONTROLLER_BUTTON_RIGHTSTICK));
+     auto &touchPad = ThreeDsRecomp::Input::TouchOverlayPad();
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_savestate.cpp b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_savestate.cpp
+index 18ca5127..043c6af1 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_savestate.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_savestate.cpp
+@@ -1,9 +1,11 @@
+ // Native A32 window session: savestate save, load and the restore of renderer and title state.
+ #include "oot3d_native_a32_window_session.h"
++#include "triaevum_cheats.h"
+ #include "fast/renderer3ds/pica_framebuffer_encode.h"
+ #include "fast/renderer3ds/pica_guest_extent_snapshot.h"
+ 
+ #include <optional>
++#include <utility>
+ 
+ namespace Oot3dA32Window {
+ 
+@@ -620,6 +622,108 @@ NativeA32WindowSession::SavestateSettingsOwners() const {
+               : nullptr};
+ }
+ 
++void NativeA32WindowSession::ServiceCheats() {
++  auto &memory = processStorage->Memory();
++  const auto word = [&](uint32_t address) {
++    uint32_t value = 0;
++    return memory.Read32(address, &value) ? value : 0U;
++  };
++  const auto byte = [&](uint32_t address) {
++    uint8_t value = 0;
++    return memory.Read8(address, &value) ? value : uint8_t{0};
++  };
++  const auto pointer = [](uint32_t value) { return value >= 0x08000000U && value < 0x40000000U && (value & 3U) == 0U; };
++  // TRIAEVUM_PAD_TRACE=1: every step of Majora's dialogue box (window of the
++  // UI context 0x6B3700), to tell a line that ran out from one cut short.
++  static const bool traceDialog = std::getenv("TRIAEVUM_PAD_TRACE") != nullptr;
++  if (traceDialog && titleSession != nullptr &&
++      std::string_view(titleSession->GameName()) == "Majora's Mask 3D") {
++    static std::array<uint32_t, 4> last{};
++    const uint32_t window = word(0x006B372CU);
++    if (pointer(window)) {
++      const std::array<uint32_t, 4> now{word(window + 0x3DCU), word(window + 0x3B8U), word(window + 0x3F4U),
++                                        word(window + 0x404U)};
++      if (now != last) {
++        last = now;
++        std::fprintf(stderr,
++                     "TRIAEVUM_DIALOG frame=%u message=%04x state=%u kind=%u text=%08x wait=%08x page=%u/%u line=%u char=%u\n",
++                     static_cast<unsigned>(frameCount), now[2] & 0xFFFFU, now[0], word(window + 0x3F0U), now[1],
++                     word(window + 0x3B4U), now[3], word(window + 0x408U), word(window + 0x384U),
++                     word(window + 0x388U));
++        // What the game's text reader (0x6B3738) made of the message: archive,
++        // language, memory pool, parts read, and the first of them.
++        const uint32_t parts = word(0x006B3764U);
++        const uint32_t list = word(0x006B3760U);
++        std::fprintf(stderr, "TRIAEVUM_DIALOG_PARTS archive=%08x size=%u stride=%u language=%u pool=%08x/%u used=%u parts=%u error=%08x",
++                     word(0x006B3744U), word(0x006B374CU), word(0x006B3750U), word(0x006B3728U), word(0x006B3754U),
++                     word(0x006B3758U), word(0x006B375CU), parts, word(0x006B377CU));
++        for (uint32_t i = 0; i < parts && i < 8U && pointer(list); ++i) {
++          const uint32_t part = word(list + i * 4U);
++          std::fprintf(stderr, " %08x:%08x,%08x", word(part), word(part + 4U), word(part + 8U));
++        }
++        std::fputc('\n', stderr);
++      }
++    }
++  }
++  // Only while a file is being played: not the title's demo, a file being
++  // chosen or a scene still loading.
++  const bool mm3d = titleSession != nullptr;
++  uint32_t player = 0;
++  if (!mm3d) {
++    const uint32_t play = word(0x005043E0U);
++    if (!pointer(play) || byte(play + 0x100U) != 3U || byte(play + 0x101U) != 2U ||
++        word(Oot3dNativeGame::Cheats::kOot3d.Save + 0x14E4U) != 0U)
++      return;
++    player = word(play + 0x20ACU);
++  } else {
++    if (std::string_view(titleSession->GameName()) != "Majora's Mask 3D") return;
++    const uint32_t view = word(0x00656B5CU);
++    if (!pointer(view)) return;
++    const uint32_t play = view - 0x1F8U;
++    if (byte(play + 0x13DU) != 4U || byte(play + 0x13CU) != 2U || word(play + 0x4A8U) != play ||
++        word(Oot3dNativeGame::Cheats::kMm3d.Save + 0x1361CU) != 0U)
++      return;
++    player = word(play + 0x20DCU);
++  }
++  if (!pointer(player)) return;
++  Oot3dNativeGame::Cheats::Apply(memory, mm3d ? Oot3dNativeGame::Cheats::kMm3d : Oot3dNativeGame::Cheats::kOot3d,
++                                 player, nativeControlPollingState.MoonJumpHeld);
++}
++
++void NativeA32WindowSession::ServiceTitlePoint() {
++  auto &hostServices = *hostServicesStorage;
++  if (titlePointPhase == TitlePointPhase::Waiting) {
++    // Once a save file was read, the game's memory holds a copy of it that
++    // would be out of date later: no point is kept then.
++    if (hostServices.SaveFileOpened()) {
++      titlePointPhase = TitlePointPhase::Off;
++      std::fprintf(stderr, "TRIAEVUM_TITLE_POINT result=too_late frame=%u\n", frameCount);
++      return;
++    }
++    const auto outcome = SaveState(titlePointPath, false);
++    if (outcome == SaveStateOutcome::Deferred) return;
++    titlePointPhase = outcome == SaveStateOutcome::Saved ? TitlePointPhase::Ready : TitlePointPhase::Off;
++    std::fprintf(stderr, "TRIAEVUM_TITLE_POINT result=%s frame=%u %s\n",
++                 outcome == SaveStateOutcome::Saved ? "kept" : "failed", frameCount, lastSavestateMessage.c_str());
++    // The write is not a slow frame of the game.
++    realtimePacerStorage->ResetDeadline();
++    lastPresentationTime = std::chrono::steady_clock::now();
++    return;
++  }
++  if (!titleReturnRequested) return;
++  // Never cut a save short: let the game finish the file it has open.
++  constexpr uint32_t kMaximumWaitFrames = 600U;
++  if (hostServices.SaveFileOpenNow() && ++titleReturnWaitFrames <= kMaximumWaitFrames) return;
++  titleReturnRequested = false;
++  const bool busy = std::exchange(titleReturnWaitFrames, 0U) > kMaximumWaitFrames;
++  const bool returned = !busy && titlePointPhase == TitlePointPhase::Ready && LoadState(titlePointPath, false);
++  if (returned && titleSession) titleSession->ResetToStart();
++  std::fprintf(stderr, "TRIAEVUM_TITLE_POINT result=%s\n", returned ? "returned" : busy ? "save_busy" : "return_failed");
++  if (!returned)
++    Fast::Extension::PostHostNotice(busy ? std::string("The game is still saving. Try again in a moment.")
++                                         : "Could not return to the title screen: " + lastSavestateMessage, true);
++}
++
+ void NativeA32WindowSession::ServiceSavestateRequests() {
+   auto request = savestateLibrary->TakeRequest();
+   if (!request.has_value()) return;
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_session.h b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_session.h
+index 28ba045a..ce7276e6 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_session.h
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_session.h
+@@ -326,6 +326,16 @@ private:
+                                     bool applySettings);
+   // F5/F8 and the F1 Save states tab: one request per frame boundary.
+   void ServiceSavestateRequests();
++  // The menu's "Return to title screen": the game's first moment is kept in a
++  // private state (never listed, never the last state) before the game reads
++  // any save file, so loading it makes the game read its saves again.
++  void ServiceTitlePoint();
++  void ServiceCheats();
++  enum class TitlePointPhase : uint8_t { Off, Waiting, Ready };
++  TitlePointPhase titlePointPhase = TitlePointPhase::Off;
++  std::filesystem::path titlePointPath;
++  bool titleReturnRequested = false;
++  uint32_t titleReturnWaitFrames = 0;
+   Oot3dNativeGame::SavestateSettingsOwners SavestateSettingsOwners() const;
+ 
+   // The former locals, in declaration order: construction (in Setup()), lifetime and destruction order are
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_setup.cpp b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_setup.cpp
+index f930a859..f2b0bcc9 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_setup.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_setup.cpp
+@@ -1543,6 +1543,12 @@ void NativeA32WindowSession::Setup() {
+     if (auto f1 = gui->GetGuiWindow("OOT3D Graphics"); f1 != nullptr) f1->Show();
+   };
+   menuHost.QuitGame = [this] { menuQuitRequested = true; };
++  if (!hostArgs.Scripted() && launch.LoadStatePath.empty()) {
++    titlePointPath = savestateLibrary->DefaultDirectory().parent_path() / "title-point.bin";
++    titlePointPhase = TitlePointPhase::Waiting;
++    menuHost.ReturnToTitle = [this] { titleReturnRequested = true; };
++    menuHost.ReturnToTitleReady = [this] { return titlePointPhase == TitlePointPhase::Ready; };
++  }
+   inGameMenuStorage.emplace(Oot3dNativeGame::InGameMenuOwners{
+       controlConfigRuntime,
+       launch.UiProfile == Oot3dNativeGame::Oot3dUiProfile::TopScreen ? topScreenConfigRuntime : nullptr,
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_shared.h b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_shared.h
+index 0d3182c7..f4158c26 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_a32_window_shared.h
++++ b/tools/oot3d/native_game_runtime/oot3d_native_a32_window_shared.h
+@@ -792,6 +792,9 @@ struct NativeControlPollingState {
+   std::array<float, 2> DevPadRightStick{};
+   bool DevPadLeftShoulder = false;
+   bool DevPadRightShoulder = false;
++  // L3 held on its own: the moon jump cheat (L3+R3 opens F1).
++  bool MoonJumpHeld = false;
++  uint32_t TracedPadButtons = 0;
+   // The in-game menu's controls (Esc / R3, D-pad, A/B, shoulders), from the
+   // raw devices every poll.
+   Oot3dNativeGame::InGameMenuHostInput Menu;
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_game.cpp b/tools/oot3d/native_game_runtime/oot3d_native_game.cpp
+index 80380b7d..9bb53bf5 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_game.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_game.cpp
+@@ -162,6 +162,11 @@ struct NativeGameArguments {
+ std::filesystem::path SelectedLaunchProfile(int argc, char** argv, int* commandLineStart = nullptr) {
+     if (commandLineStart != nullptr)
+         *commandLineStart = argc;
++#if defined(__PROSPERO__)
++    // A console title has no command line; ps5_start.cpp names the profile.
++    if (const char* profile = std::getenv("TRIAEVUM_PS5_PROFILE"); profile != nullptr && argc <= 1)
++        return profile;
++#endif
+     if (argc <= 1) {
+         return Oot3dNativeGame::DefaultNativeGameLaunchProfilePath(
+             argc > 0 ? argv[0] : "oot3d_native_game");
+@@ -371,7 +376,15 @@ std::optional<int> RunTriAevumToolMode(int argc, char** argv) {
+     return std::nullopt;
+ }
+ 
++#if defined(__PROSPERO__)
++bool TriAevumPs5DisplayTest(); // ps5_display_test.cpp
++#endif
++
+ int main(int argc, char** argv) {
++#if defined(__PROSPERO__)
++    if (TriAevumPs5DisplayTest())
++        return 0;
++#endif
+ #ifdef _WIN32
+     TriAevum::AttachDeveloperConsole(argc, argv);
+     UseRuntimeLibraryDirectory();
+diff --git a/tools/oot3d/native_game_runtime/oot3d_native_render_command_stream.cpp b/tools/oot3d/native_game_runtime/oot3d_native_render_command_stream.cpp
+index 530672b3..fb4ac8af 100644
+--- a/tools/oot3d/native_game_runtime/oot3d_native_render_command_stream.cpp
++++ b/tools/oot3d/native_game_runtime/oot3d_native_render_command_stream.cpp
+@@ -1,3 +1,6 @@
++#if defined(__PROSPERO__)
++#include "ps5_thread_watch.h"
++#endif
+ #include "oot3d_native_render_command_stream.h"
+ 
+ #include <chrono>
+@@ -194,6 +197,9 @@ void NativeRenderCommandStream::StopWorker() {
+ }
+ 
+ void NativeRenderCommandStream::WorkerLoop() {
++#if defined(__PROSPERO__)
++    Ps5WatchThread("render");
++#endif
+     std::unique_lock lock(mMutex);
+     for (;;) {
+         mWork.wait(lock, [&] { return mStop || !mQueue.empty(); });
+diff --git a/tools/oot3d/native_game_runtime/triaevum_title_session.h b/tools/oot3d/native_game_runtime/triaevum_title_session.h
+index e1e6648f..ecf1a69a 100644
+--- a/tools/oot3d/native_game_runtime/triaevum_title_session.h
++++ b/tools/oot3d/native_game_runtime/triaevum_title_session.h
+@@ -247,6 +247,9 @@ public:
+   }
+   // A savestate was restored.
+   virtual void Reset() {}
++  // The restored state is the game's first moment: guest memory holds nothing
++  // the title's extensions created since, so what they remember of it goes too.
++  virtual void ResetToStart() {}
+   // Host-held title work that a state cannot carry is in flight (a host
+   // continuation of guest code): the save waits for the next boundary.
+   [[nodiscard]] virtual bool SavestateCapturePending() const { return false; }
+diff --git a/tools/oot3d/native_pica_frontend/oot3d_native_pica_draw_state.cpp b/tools/oot3d/native_pica_frontend/oot3d_native_pica_draw_state.cpp
+index b88752b0..72c07a0e 100644
+--- a/tools/oot3d/native_pica_frontend/oot3d_native_pica_draw_state.cpp
++++ b/tools/oot3d/native_pica_frontend/oot3d_native_pica_draw_state.cpp
+@@ -125,6 +125,13 @@ Oot3dPicaTextureState DecodeTexture(
+     result.MipLinear = (configuration & (1U << 24U)) != 0U;
+     result.WrapT = static_cast<uint8_t>((configuration >> 8U) & 7U);
+     result.WrapS = static_cast<uint8_t>((configuration >> 12U) & 7U);
++    // Clamp to border (mode 1) carries its colour in the high bits, as the
++    // nearest colour every device samples: 0 transparent, 1 black, 2 white.
++    const uint32_t border = registers[base];
++    const uint32_t brightness = (border & 0xFFU) + ((border >> 8U) & 0xFFU) + ((border >> 16U) & 0xFFU);
++    const uint8_t borderBits = (border >> 24U) < 0x80U ? 0x00U : brightness < 384U ? 0x10U : 0x20U;
++    if (result.WrapS == 1U) result.WrapS |= borderBits;
++    if (result.WrapT == 1U) result.WrapT |= borderBits;
+     result.Type = static_cast<uint8_t>((configuration >> 28U) & 7U);
+     result.LodBiasRaw = DecodeSigned13(lod);
+     result.MaxMipLevel = static_cast<uint8_t>((lod >> 16U) & 0xFU);
+diff --git a/tools/oot3d/native_pica_frontend/oot3d_native_pica_program_descriptor.cpp b/tools/oot3d/native_pica_frontend/oot3d_native_pica_program_descriptor.cpp
+index 8bd48274..1b42e3ca 100644
+--- a/tools/oot3d/native_pica_frontend/oot3d_native_pica_program_descriptor.cpp
++++ b/tools/oot3d/native_pica_frontend/oot3d_native_pica_program_descriptor.cpp
+@@ -268,8 +268,8 @@ uint64_t BuildRasterStateId(const Oot3dPicaDrawPacket& packet,
+     hash.AppendU8(
+         static_cast<uint8_t>(state.OutputMerger.Blend.DestinationAlpha));
+     for (const auto& texture : state.Textures) {
+-        hash.AppendU8(texture.WrapS);
+-        hash.AppendU8(texture.WrapT);
++        hash.AppendU8(texture.WrapS & 7U);
++        hash.AppendU8(texture.WrapT & 7U);
+         hash.AppendBool(texture.MinLinear);
+         hash.AppendBool(texture.MagLinear);
+     }
+diff --git a/tools/oot3d/ui_menu/oot3d_menu_help.cpp b/tools/oot3d/ui_menu/oot3d_menu_help.cpp
+index 07cdf3e8..b96f1395 100644
+--- a/tools/oot3d/ui_menu/oot3d_menu_help.cpp
++++ b/tools/oot3d/ui_menu/oot3d_menu_help.cpp
+@@ -74,6 +74,16 @@ Modal QuitConfirmation(std::function<void()> quit) {
+     return modal;
+ }
+ 
++Modal ReturnToTitleConfirmation(std::function<void()> returnToTitle) {
++    Modal modal;
++    modal.Title = "Return to the title screen?";
++    modal.Lines = {"Progress since your last save is lost. Your saves and settings are kept."};
++    modal.ConfirmLabel = "Return";
++    modal.CancelLabel = "Cancel";
++    modal.OnConfirm = std::move(returnToTitle);
++    return modal;
++}
++
+ Modal SaveFailure(std::string detail, std::function<void()> retry) {
+     Modal modal;
+     modal.Title = "Could not save";
+diff --git a/tools/oot3d/ui_menu/oot3d_menu_help.h b/tools/oot3d/ui_menu/oot3d_menu_help.h
+index 81feb6e9..f82cea37 100644
+--- a/tools/oot3d/ui_menu/oot3d_menu_help.h
++++ b/tools/oot3d/ui_menu/oot3d_menu_help.h
+@@ -46,6 +46,7 @@ inline constexpr const char* kHelpCardTitle = "Welcome to TriAevum";
+ 
+ // The quit question: the game's own progress is not saved by quitting.
+ [[nodiscard]] Modal QuitConfirmation(std::function<void()> quit);
++[[nodiscard]] Modal ReturnToTitleConfirmation(std::function<void()> returnToTitle);
+ 
+ // A save that failed: the error, and Retry calls the owner again.
+ [[nodiscard]] Modal SaveFailure(std::string detail, std::function<void()> retry);
+diff --git a/tools/oot3d/ui_topscreen/oot3d_top_screen_config.h b/tools/oot3d/ui_topscreen/oot3d_top_screen_config.h
+index e2853f65..3b505ee2 100644
+--- a/tools/oot3d/ui_topscreen/oot3d_top_screen_config.h
++++ b/tools/oot3d/ui_topscreen/oot3d_top_screen_config.h
+@@ -30,8 +30,13 @@ inline constexpr bool kTopScreenFreeCameraDefault = true;
+ #else
+ inline constexpr float kTopScreenHudScaleDefault = kTopScreenHudScaleOptimized;
+ inline constexpr bool kTopScreenTouchLayoutDefault = false;
++#if defined(__PROSPERO__)
++// The controller always has a second stick: it orbits the camera.
++inline constexpr bool kTopScreenFreeCameraDefault = true;
++#else
+ inline constexpr bool kTopScreenFreeCameraDefault = false;
+ #endif
++#endif
+ inline constexpr std::int8_t kTopScreenHudMarginMinimum = -3;
+ inline constexpr std::int8_t kTopScreenHudMarginMaximum = 16;
+ // SingleScreen 3.0 D-pad Placement and Button Group Placement (settings
+diff --git a/tools/oot3d/ui_topscreen/oot3d_top_screen_mod_profile_quest.cpp b/tools/oot3d/ui_topscreen/oot3d_top_screen_mod_profile_quest.cpp
+index 60d2690e..8b00727c 100644
+--- a/tools/oot3d/ui_topscreen/oot3d_top_screen_mod_profile_quest.cpp
++++ b/tools/oot3d/ui_topscreen/oot3d_top_screen_mod_profile_quest.cpp
+@@ -2,6 +2,9 @@
+ // projection.
+ #include "oot3d_top_screen_mod_profile_internal.h"
+ 
++#include <algorithm>
++#include <cstdio>
++
+ namespace Oot3dNativeGame {
+ 
+ TopScreenQuestGeometryStats TransformTopScreenQuestGeometry(
+@@ -1001,6 +1004,64 @@ bool ApplyTopScreenPauseProjection(NativeA32Memory &memory,
+     projectedOffsetY = kTopScreenTouchMinimapTop;
+     state.OffsetY = kTopScreenTouchMinimapTop - nativeOffsetY;
+   }
++  // PS5: upstream draws the minimap at the native size beside a scaled HUD.
++  // Here it follows the HUD scale about its bottom-right corner on screen.
++  float mapScale = 1.0F;
++  const float mapPivotX = 400.0F - (config != nullptr ? static_cast<float>(config->HudMarginX) : 4.0F);
++  constexpr float mapPivotY = 234.0F;
++#if defined(__PROSPERO__) || defined(TRIAEVUM_MINIMAP_HUD_SCALE)
++  if (config != nullptr && state.AlternatePage && config->HudScale >= 0.5F && config->HudScale <= 1.0F &&
++      (config->HudScale < 1.0F || state.MapCorners[0].Valid) &&
++      state.OffsetX != 0.0F && state.OffsetY == 0.0F) {
++    std::array<float, 8> corners{};
++    std::array<std::uint32_t, 8> bits{};
++    bool usable = true;
++    for (std::uint32_t index = 0; index < 8U; ++index) {
++      const std::uint32_t address = extents + (index / 2U) * 12U + (index % 2U) * 4U;
++      if (!memory.Read32(address, &bits[index])) {
++        usable = false;
++        break;
++      }
++      // A quad the game rebuilt since the last write is a new original.
++      corners[index] = recoverOriginal(state.MapCorners[index], address, bits[index]);
++    }
++    for (std::size_t axis = 0; usable && axis < 2U; ++axis) {
++      const float low = std::min({corners[axis], corners[axis + 2U], corners[axis + 4U], corners[axis + 6U]});
++      const float high = std::max({corners[axis], corners[axis + 2U], corners[axis + 4U], corners[axis + 6U]});
++      usable = high - low > 8.0F && low >= -1.0F && high <= 512.0F;
++      for (std::size_t corner = 0; usable && corner < 4U; ++corner)
++        usable = corners[axis + corner * 2U] == low || corners[axis + corner * 2U] == high;
++    }
++    if (usable) {
++      mapScale = config->HudScale;
++      for (std::uint32_t index = 0; index < 8U; ++index) {
++        auto &tracked = state.MapCorners[index];
++        tracked.LastWrittenBits = std::bit_cast<std::uint32_t>(corners[index] * mapScale);
++        if (!memory.Write32(tracked.Address, tracked.LastWrittenBits)) {
++          if (error != nullptr)
++            *error = "cannot write minimap corners";
++          return false;
++        }
++      }
++      // The margins below come from the unscaled quad.
++      const float fullExtent = std::max(corners[0], corners[6]);
++      const float rightEdge = secondaryLayer == 1U ? 425.0F : 438.0F;
++      state.OffsetX = rightEdge - (nativeOffsetX + fullExtent) - (compactLayout != 0U ? 36.0F : 0.0F) -
++                      static_cast<float>(config->HudMarginX);
++      projectedOffsetX = mapPivotX + (nativeOffsetX + state.OffsetX - mapPivotX) * mapScale;
++      projectedOffsetY = mapPivotY + (nativeOffsetY - mapPivotY) * mapScale;
++    }
++#if defined(__PROSPERO__)
++    static int logged = 0;
++    if (logged < 6) {
++      ++logged;
++      std::fprintf(stderr, "PS5_MINIMAP scale=%.2f native=%.1f,%.1f placed=%.1f,%.1f corners=%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f\n",
++                   mapScale, nativeOffsetX, nativeOffsetY, projectedOffsetX, projectedOffsetY, corners[0], corners[1],
++                   corners[2], corners[3], corners[4], corners[5], corners[6], corners[7]);
++    }
++#endif
++  }
++#endif
+   state.MapX.LastWrittenBits =
+       std::bit_cast<std::uint32_t>(projectedOffsetX);
+   state.MapY.LastWrittenBits =
+@@ -1057,7 +1118,9 @@ bool ApplyTopScreenPauseProjection(NativeA32Memory &memory,
+         continue;
+       }
+       const float projected =
+-          state.AlternatePage ? original + state.OffsetX : 400.0F;
++          !state.AlternatePage ? 400.0F
++          : mapScale == 1.0F   ? original + state.OffsetX
++                               : mapPivotX + (original + state.OffsetX - mapPivotX) * mapScale;
+       tracked.LastWrittenBits = std::bit_cast<std::uint32_t>(projected);
+       if (!memory.Write32(address, tracked.LastWrittenBits)) {
+         if (error != nullptr)
+@@ -1074,9 +1137,10 @@ bool ApplyTopScreenPauseProjection(NativeA32Memory &memory,
+         return false;
+       }
+       if (!trackedY.Valid && !state.AlternatePage) continue;
++      const auto scaledY = [&](float y) { return mapScale == 1.0F ? y : mapPivotY + (y - mapPivotY) * mapScale; };
+       const float originalY = recoverOriginal(trackedY, address + 4U, currentYBits);
+       const float shiftY = state.AlternatePage && state.OffsetY != 3000.0F ? state.OffsetY : 0.0F;
+-      trackedY.LastWrittenBits = std::bit_cast<std::uint32_t>(originalY + shiftY);
++      trackedY.LastWrittenBits = std::bit_cast<std::uint32_t>(scaledY(originalY + shiftY));
+       if (trackedY.LastWrittenBits != currentYBits && !memory.Write32(address + 4U, trackedY.LastWrittenBits)) {
+         if (error != nullptr)
+           *error = "cannot write minimap indicator position";
+diff --git a/tools/oot3d/ui_topscreen/oot3d_top_screen_projection_state.h b/tools/oot3d/ui_topscreen/oot3d_top_screen_projection_state.h
+index 60ba2360..10b20284 100644
+--- a/tools/oot3d/ui_topscreen/oot3d_top_screen_projection_state.h
++++ b/tools/oot3d/ui_topscreen/oot3d_top_screen_projection_state.h
+@@ -27,6 +27,8 @@ struct TopScreenPauseProjectionState {
+   std::array<TrackedPosition, 4U * 64U> IconX;
+   // The touch layout also moves the minimap and its indicators vertically.
+   std::array<TrackedPosition, 4U * 64U> IconY;
++  // The minimap quad's corners (x, y of four), while it follows the HUD scale.
++  std::array<TrackedPosition, 8> MapCorners{};
+   bool operator==(const TopScreenPauseProjectionState&) const = default;
+ };
+ 
